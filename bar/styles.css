@@ -1,0 +1,276 @@
+/* Pine Island: the Bar. Rose Pine pills floating over the wallpaper.
+   base #191724  pill #302d47  hover #3a3655  border #403d52
+   text #e0def4  subtle #908caa  muted #6e6a86  rose #ebbcba  love #eb6f92  gold #f6c177 */
+
+* {
+  background-color: transparent;
+  padding: 0;
+  margin: 0;
+  font-family: "JetBrainsMono NF", "JetBrainsMono Nerd Font", "JetBrains Mono";
+  font-size: 14px;
+  color: #e0def4;
+}
+
+/* The bar itself is see-through: only the pills show. */
+.yasb-bar {
+  background-color: transparent;
+}
+
+/* ---------- name chip (power menu) ---------- */
+.power-menu-widget {
+  background-color: #302d47;
+  border-radius: 6px;
+  margin: 0 4px 0 0;
+}
+.power-menu-widget:hover {
+  background-color: #3a3655;
+}
+.power-menu-widget .label {
+  color: #ebbcba;
+  font-weight: bold;
+  padding: 0 12px;
+}
+.power-menu-widget .label .dot {
+  color: #ebbcba;
+  font-size: 8px;
+}
+
+/* ---------- tray: one ... pill, icons in a grid popup ---------- */
+.systray {
+  background-color: #302d47;
+  border-radius: 6px;
+  margin: 0 4px;
+}
+.systray:hover {
+  background-color: #3a3655;
+}
+.systray .unpinned-visibility-btn {
+  color: #908caa;
+  font-size: 14px;
+  border: none;
+  outline: none;
+  padding: 0 12px;
+  min-width: 18px;
+  background-color: transparent;
+}
+.systray .unpinned-visibility-btn:hover,
+.systray .unpinned-visibility-btn:checked {
+  background-color: transparent;
+  color: #ebbcba;
+}
+.systray .button {
+  border-radius: 4px;
+  padding: 2px;
+}
+.systray-popup {
+  background-color: #191724;
+  border: 1px solid #403d52;
+  border-radius: 10px;
+  padding: 8px;
+}
+.systray-popup .button {
+  padding: 8px;
+  margin: 0;
+  border: 0;
+  border-radius: 6px;
+}
+.systray-popup .button:hover {
+  background-color: #26233a;
+}
+
+/* ---------- status pill: volume, weather, notifications ---------- */
+.grouper,
+.status {
+  background-color: #302d47;
+  border-radius: 6px;
+  margin: 0 4px;
+  padding: 0 4px;
+}
+.volume-widget .label,
+.volume-widget .icon {
+  color: #908caa;
+  padding: 0 6px;
+}
+.volume-widget .label.muted,
+.volume-widget .icon.muted {
+  color: #eb6f92;
+}
+.weather-widget .label,
+.weather-widget .icon {
+  color: #f6c177;
+  padding: 0 6px;
+}
+.weather-widget .icon {
+  font-size: 15px;
+  padding-right: 2px;
+}
+.notification-widget .icon,
+.notification-widget .label {
+  color: #908caa;
+  padding: 0 8px;
+}
+.notification-widget .icon.new-notification,
+.notification-widget .label.new-notification {
+  color: #eb6f92;
+}
+
+/* ---------- clock ---------- */
+.clock-widget {
+  background-color: #302d47;
+  border-radius: 6px;
+  margin: 0 0 0 4px;
+}
+.clock-widget:hover {
+  background-color: #3a3655;
+}
+.clock-widget .label {
+  color: #ebbcba;
+  font-weight: bold;
+  padding: 0 12px;
+}
+.clock-widget .label .sep {
+  color: #6e6a86;
+}
+
+/* ---------- popups: base surface, hairline border ---------- */
+.power-menu-popup,
+.power-menu-compact {
+  background-color: #191724;
+  border: 1px solid #403d52;
+  border-radius: 10px;
+  padding: 8px;
+}
+.power-menu-popup .button,
+.power-menu-compact .button {
+  background-color: transparent;
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.power-menu-popup .button.hover,
+.power-menu-compact .button.hover {
+  background-color: #26233a;
+}
+.power-menu-popup .button .label,
+.power-menu-popup .button .icon,
+.power-menu-compact .button .label,
+.power-menu-compact .button .icon {
+  color: #e0def4;
+}
+.power-menu-popup .button.shutdown .icon,
+.power-menu-popup .button.shutdown .label,
+.power-menu-compact .button.shutdown .icon,
+.power-menu-compact .button.shutdown .label {
+  color: #eb6f92;
+}
+.power-menu-popup .profile-info .profile-username,
+.power-menu-compact .profile-info .profile-username {
+  color: #ebbcba;
+  font-weight: bold;
+}
+.power-menu-popup .profile-info .profile-account-type,
+.power-menu-compact .profile-info .profile-account-type {
+  color: #6e6a86;
+}
+
+.audio-menu {
+  background-color: #191724;
+  border: 1px solid #403d52;
+  border-radius: 10px;
+  min-width: 300px;
+}
+.audio-menu .audio-container .device {
+  color: #908caa;
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+.audio-menu .audio-container .device:hover {
+  background-color: #26233a;
+}
+.audio-menu .audio-container .device.selected {
+  color: #ebbcba;
+}
+.audio-menu .system-volume-container .volume-slider::groove,
+.audio-menu .apps-container .app-volume .app-slider::groove {
+  background-color: #403d52;
+  height: 4px;
+  border-radius: 2px;
+}
+.audio-menu .system-volume-container .volume-slider::sub-page,
+.audio-menu .apps-container .app-volume .app-slider::sub-page {
+  background-color: #ebbcba;
+  border-radius: 2px;
+}
+.audio-menu .system-volume-container .volume-slider::handle,
+.audio-menu .apps-container .app-volume .app-slider::handle {
+  background-color: #ebbcba;
+  width: 12px;
+  height: 12px;
+  margin: -4px 0;
+  border-radius: 6px;
+}
+.audio-menu .apps-container .app-volume .app-label {
+  color: #e0def4;
+}
+
+.weather-card {
+  background-color: #191724;
+  border: 1px solid #403d52;
+  border-radius: 10px;
+}
+.weather-card .label,
+.weather-card .icon {
+  color: #e0def4;
+}
+
+.notification-menu {
+  background-color: #191724;
+  border: 1px solid #403d52;
+  border-radius: 10px;
+  min-width: 380px;
+  max-width: 380px;
+  min-height: 420px;
+  max-height: 420px;
+}
+.notification-menu .header .title {
+  color: #ebbcba;
+  font-weight: bold;
+}
+.notification-menu .contents .item {
+  background-color: #26233a;
+  border-radius: 8px;
+}
+.notification-menu .contents .item .title {
+  color: #e0def4;
+}
+.notification-menu .contents .item .body,
+.notification-menu .contents .item .time {
+  color: #908caa;
+}
+
+.clock-popup.calendar {
+  background-color: #191724;
+  border: 1px solid #403d52;
+  border-radius: 10px;
+  padding: 10px;
+}
+.clock-popup.calendar .calendar-table {
+  background-color: #191724;
+  color: #908caa;
+  gridline-color: transparent;
+  selection-background-color: #ebbcba;
+  selection-color: #191724;
+}
+.clock-popup.calendar .calendar-table::item:selected {
+  background-color: #ebbcba;
+  color: #191724;
+  border-radius: 6px;
+}
+
+tooltip,
+QToolTip {
+  background-color: #191724;
+  color: #908caa;
+  border: 1px solid #403d52;
+  border-radius: 8px;
+  padding: 6px 10px;
+}
