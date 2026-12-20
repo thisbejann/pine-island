@@ -51,8 +51,12 @@ fn stub(exact: Option<String>, search: Vec<String>) -> Stub {
 
 /// Plays the 262 s song from 0 and returns the line shown at each of `at` (song seconds).
 fn lines_at(stub: &Stub, at: &[f64]) -> Vec<String> {
-    let cache = TempDir::new();
-    let mut rig = Rig::new(&stub.url, cache.0.clone());
+    lines_with(stub, &TempDir::new().0, at)
+}
+
+/// [`lines_at`], with the lyrics cache in `cache`.
+fn lines_with(stub: &Stub, cache: &std::path::Path, at: &[f64]) -> Vec<String> {
+    let mut rig = Rig::new(&stub.url, cache.to_path_buf());
     rig.start("Nautilus", "Yorushika", None, 262.021, ms(0));
     rig.settle(secs(5));
     let mut now = 0.0;
@@ -140,7 +144,12 @@ fn video(id: u64, duration: f64) -> String {
 /// What shows at 1 s and at 7.4 s: "Line one" at 1 s means the album timing won,
 /// "Line one" only at 7.4 s means the video timing won.
 fn winner(stub: &Stub) -> &'static str {
-    match lines_at(stub, &[1.0, 7.4]).as_slice() {
+    winner_with(stub, &TempDir::new().0)
+}
+
+/// [`winner`], with the lyrics cache in `cache`.
+fn winner_with(stub: &Stub, cache: &std::path::Path) -> &'static str {
+    match lines_with(stub, cache, &[1.0, 7.4]).as_slice() {
         [a, b] if a == "Line one" && b == "Line two" => "album",
         [a, b] if a == "Nautilus — Yorushika" && b == "Line one" => "video",
         other => panic!("neither timing: {other:?}"),
@@ -234,4 +243,41 @@ fn a_shifted_majority_wins_even_when_the_offset_is_under_a_line() {
         lines_at(&stub, &[0.7, 2.6]),
         ["Nautilus — Yorushika", "Line one"]
     );
+}
+
+#[test]
+fn lyrics_cached_by_the_old_pick_are_looked_up_again_once() {
+    let stub = stub(
+        Some(album(1, 262.0)),
+        vec![album(1, 262.0), video(2, 262.0), video(3, 262.0)],
+    );
+    let cache = TempDir::new();
+    // What the previous release left on disk for this song: the exact match's lyrics,
+    // in a file with no record of how they were picked.
+    {
+        let mut rig = Rig::new(&stub.url, cache.0.clone());
+        rig.start("Nautilus", "Yorushika", None, 262.021, ms(0));
+        rig.settle(secs(5));
+    }
+    let file = std::fs::read_dir(&cache.0)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "json"))
+        .unwrap();
+    let mut entry: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    entry["lrc"] = lrc_at(&ALBUM, as_is).into();
+    entry.as_object_mut().unwrap().remove("pick");
+    std::fs::write(&file, entry.to_string()).unwrap();
+
+    let before = stub.count();
+    assert_eq!(
+        winner_with(&stub, &cache.0),
+        "video",
+        "looked up again and picked anew"
+    );
+    let lookup = stub.count() - before;
+    assert!(lookup > 0);
+    assert_eq!(winner_with(&stub, &cache.0), "video");
+    assert_eq!(stub.count() - before, lookup, "then answered from disk");
 }
