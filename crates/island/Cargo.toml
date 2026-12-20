@@ -6,6 +6,7 @@ description = "The Island app: a plain Win32 binary that draws the Island."
 
 [dependencies]
 island-core = { path = "../island-core" }
+island-lyrics = { path = "../island-lyrics" }
 windows-numerics = "0.3"
 
 [dependencies.windows]
