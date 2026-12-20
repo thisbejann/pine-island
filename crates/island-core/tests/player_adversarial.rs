@@ -372,7 +372,10 @@ fn plain_lyrics_that_are_huge_empty_or_all_blank() {
     // Scrolling past either end clamps.
     for rows in [i32::MIN, -5, i32::MAX, 3, i32::MAX] {
         h.island.handle(Event::Scroll { rows });
-        let PlayerLyrics::Plain { rows, first, total } = &h.player().lyrics else {
+        let PlayerLyrics::Plain {
+            rows, first, total, ..
+        } = &h.player().lyrics
+        else {
             unreachable!()
         };
         assert!(*first + rows.len() <= *total && rows.len() == player::LYRIC_ROWS);

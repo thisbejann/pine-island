@@ -53,6 +53,14 @@ impl Harness {
         Self::build(Arc::new(FakeClock::default()))
     }
 
+    /// An Island whose font puts `chars` characters on a line.
+    pub fn wrapping(chars: usize) -> Self {
+        let mut h = Self::new();
+        h.island =
+            Island::with_clock(h.clock.clone()).with_measure(std::rc::Rc::new(CharsPerLine(chars)));
+        h
+    }
+
     fn build(clock: Arc<FakeClock>) -> Self {
         let wakes = Arc::new(AtomicUsize::new(0));
         let w = wakes.clone();
@@ -261,4 +269,14 @@ pub fn seek_bar_at(fraction: f32) -> (f32, f32) {
 
 pub fn hit(at: (f32, f32)) -> Hit {
     player::hit(at.0, at.1)
+}
+
+/// A font with one width for every character: a text takes as many lines as its length
+/// fills lines of `.0` characters.
+pub struct CharsPerLine(pub usize);
+
+impl player::Measure for CharsPerLine {
+    fn lines(&self, text: &str, _: player::LyricStyle) -> usize {
+        text.chars().count().div_ceil(self.0).max(1)
+    }
 }

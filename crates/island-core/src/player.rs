@@ -22,7 +22,17 @@ pub const COVER_RADIUS: f32 = 8.0;
 pub const LYRIC_ROWS: usize = 5;
 pub const CURRENT_ROW: usize = 2;
 const ROW_HEIGHT: f32 = 30.0;
+/// A row of two lines: a line of text is about 20 DIPs tall, and the row keeps a few
+/// DIPs of air above and below the pair.
+const WRAPPED_ROW_HEIGHT: f32 = 46.0;
+/// A lyric line takes at most this many lines; the second ends in an ellipsis if the text
+/// still does not fit.
+pub const MAX_LINES: usize = 2;
 const LYRICS_TOP: f32 = 156.0;
+/// The lyrics list is a window this tall; rows that do not fit whole are left out.
+pub const LYRICS_HEIGHT: f32 = LYRIC_ROWS as f32 * ROW_HEIGHT;
+/// The width a lyric line wraps at.
+pub const ROW_WIDTH: f32 = WIDTH - 2.0 * PAD;
 pub const DIVIDER_Y: f32 = 148.0;
 /// Lines kept from plain lyrics.
 const MAX_PLAIN_LINES: usize = 2000;
@@ -76,6 +86,100 @@ pub fn lyric_row(slot: usize) -> RectF {
     )
 }
 
+/// The text styles of the lyrics list, which wrap at different places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LyricStyle {
+    /// The line being sung.
+    Current,
+    /// The lines around it.
+    Other,
+    /// Plain lyrics.
+    Plain,
+}
+
+/// How many lines a text takes at [`ROW_WIDTH`] in a style. The window knows the font; the
+/// core asks it, so the rows' heights and click areas are those of what is drawn.
+pub trait Measure {
+    /// At least 1; more than [`MAX_LINES`] is allowed and means "too long".
+    fn lines(&self, text: &str, style: LyricStyle) -> usize;
+}
+
+/// Every text takes one line: the layout of a font-less core.
+pub struct SingleLine;
+
+impl Measure for SingleLine {
+    fn lines(&self, _: &str, _: LyricStyle) -> usize {
+        1
+    }
+}
+
+/// The height of a row of `lines` lines (clamped to [`MAX_LINES`]).
+pub fn row_height(lines: usize) -> f32 {
+    if lines >= 2 {
+        WRAPPED_ROW_HEIGHT
+    } else {
+        ROW_HEIGHT
+    }
+}
+
+/// Where each slot of the synced list is drawn. The middle slot stays centred in the list
+/// and the others stack outwards from it, so the current line stays in view however many
+/// lines it takes; a slot that does not fit whole is `None`, like an empty slot.
+pub fn synced_layout(rows: &[Option<LyricRow>]) -> Vec<Option<RectF>> {
+    let height = |slot: usize| {
+        row_height(
+            rows.get(slot)
+                .and_then(Option::as_ref)
+                .map_or(1, |r| r.lines),
+        )
+    };
+    let (top, bottom) = (LYRICS_TOP, LYRICS_TOP + LYRICS_HEIGHT);
+    let mut rects = vec![None; rows.len()];
+    let mut place = |slot: usize, y: f32| {
+        let rect = RectF::new(PAD, y, ROW_WIDTH, height(slot));
+        if y >= top && y + rect.h <= bottom {
+            rects[slot] = Some(rect);
+        }
+    };
+    if CURRENT_ROW >= rows.len() {
+        return rects;
+    }
+    let mid = LYRICS_TOP + (LYRICS_HEIGHT - height(CURRENT_ROW)) / 2.0;
+    place(CURRENT_ROW, mid);
+    let mut y = mid;
+    for slot in (0..CURRENT_ROW).rev() {
+        y -= height(slot);
+        place(slot, y);
+    }
+    let mut y = mid + height(CURRENT_ROW);
+    for slot in CURRENT_ROW + 1..rows.len() {
+        place(slot, y);
+        y += height(slot);
+    }
+    rects
+}
+
+/// Plain lyrics from line `first` on, as many whole lines as fit: how many that is, with
+/// `heights` the lines' own (see [`row_height`]).
+pub fn plain_fit(heights: impl IntoIterator<Item = f32>) -> usize {
+    let mut used = 0.0;
+    let mut n = 0;
+    for h in heights {
+        if n > 0 && used + h > LYRICS_HEIGHT {
+            break;
+        }
+        used += h;
+        n += 1;
+    }
+    n
+}
+
+/// The furthest plain lyrics scroll: the first line from which the rest still fit whole.
+/// `heights` are the lines' own, last line first.
+pub fn plain_last_first(total: usize, heights_from_end: impl IntoIterator<Item = f32>) -> usize {
+    total.saturating_sub(plain_fit(heights_from_end))
+}
+
 /// What a click on a fully open Player landed on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
@@ -104,6 +208,20 @@ pub fn hit(x: f32, y: f32) -> Hit {
     (0..LYRIC_ROWS)
         .find(|&slot| lyric_row(slot).contains(x, y))
         .map_or(Hit::Nothing, Hit::Lyric)
+}
+
+/// [`hit`] on a Player showing `lyrics`: synced rows are where [`synced_layout`] puts them.
+pub fn hit_in(x: f32, y: f32, lyrics: &PlayerLyrics) -> Hit {
+    let PlayerLyrics::Synced(rows) = lyrics else {
+        return hit(x, y);
+    };
+    match hit(x, y) {
+        Hit::Lyric(_) | Hit::Nothing => synced_layout(rows)
+            .iter()
+            .position(|r| r.is_some_and(|r| r.contains(x, y)))
+            .map_or(Hit::Nothing, Hit::Lyric),
+        other => other,
+    }
 }
 
 /// cubic-bezier(.2, .8, .2, 1), the prototype's morph curve: `u` is the fraction of the
@@ -191,12 +309,15 @@ pub enum PlayerLyrics {
     /// Nothing found: the Player says "No lyrics".
     None,
     /// `LYRIC_ROWS` slots; the current line sits in `CURRENT_ROW` unless the song is near
-    /// either end. A click on a row seeks to its `at`.
+    /// either end. A click on a row seeks to its `at`. Where the rows are drawn:
+    /// [`synced_layout`].
     Synced(Vec<Option<LyricRow>>),
     /// Plain text, scrolled: `rows` are the lines shown now, `first` the index of the
     /// first of them, `total` how many lines there are.
     Plain {
         rows: Vec<String>,
+        /// How many lines (1 or 2) each of `rows` takes.
+        lines: Vec<usize>,
         first: usize,
         total: usize,
     },
@@ -207,6 +328,8 @@ pub struct LyricRow {
     pub text: String,
     pub at: Duration,
     pub state: RowState,
+    /// How many lines the text takes: 1 or [`MAX_LINES`].
+    pub lines: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

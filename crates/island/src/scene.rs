@@ -1,7 +1,9 @@
 //! Draws the static Island onto any Direct2D render target, in DIPs.
 
-use island_core::player::{self, LyricRow, PlayerLyrics, PlayerView, RectF, RowState};
+use crate::text::{Wrapper, CURRENT_SIZE, OTHER_SIZE, PLAIN_SIZE};
+use island_core::player::{self, LyricRow, LyricStyle, PlayerLyrics, PlayerView, RectF, RowState};
 use island_core::{island, palette, Cover, Rgb, View};
+use std::rc::Rc;
 use windows::core::{Result, HSTRING};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -10,6 +12,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
 pub struct Scene {
+    wrapper: Rc<Wrapper>,
     format: IDWriteTextFormat,
     formats: PlayerFormats,
 }
@@ -99,7 +102,7 @@ fn rounded(left: f32, top: f32, w: f32, h: f32, radius: f32) -> D2D1_ROUNDED_REC
 }
 
 impl Scene {
-    pub fn new() -> Result<Self> {
+    pub fn new(wrapper: Rc<Wrapper>) -> Result<Self> {
         unsafe {
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let f = |size, weight, align| text_format(&dwrite, size, weight, align);
@@ -109,15 +112,16 @@ impl Scene {
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             );
             Ok(Self {
+                wrapper,
                 format: f(island::FONT_SIZE, DWRITE_FONT_WEIGHT_BOLD, leading)?,
                 formats: PlayerFormats {
                     title: f(15.0, DWRITE_FONT_WEIGHT_BOLD, leading)?,
                     artist: f(12.0, DWRITE_FONT_WEIGHT_NORMAL, leading)?,
                     elapsed: f(11.0, DWRITE_FONT_WEIGHT_NORMAL, trailing)?,
                     total: f(11.0, DWRITE_FONT_WEIGHT_NORMAL, leading)?,
-                    current: f(15.0, DWRITE_FONT_WEIGHT_BOLD, centre)?,
-                    other: f(13.0, DWRITE_FONT_WEIGHT_NORMAL, centre)?,
-                    plain: f(12.0, DWRITE_FONT_WEIGHT_NORMAL, leading)?,
+                    current: f(CURRENT_SIZE, DWRITE_FONT_WEIGHT_BOLD, centre)?,
+                    other: f(OTHER_SIZE, DWRITE_FONT_WEIGHT_NORMAL, centre)?,
+                    plain: f(PLAIN_SIZE, DWRITE_FONT_WEIGHT_NORMAL, leading)?,
                 },
             })
         }
@@ -406,29 +410,33 @@ impl Scene {
                 self.text(rt, "No lyrics", &f.other, middle, palette::MUTED, alpha)
             }
             PlayerLyrics::Synced(rows) => {
-                for (slot, row) in rows.iter().enumerate() {
-                    let Some(LyricRow { text, state, .. }) = row else {
+                for (row, area) in rows.iter().zip(player::synced_layout(rows)) {
+                    let (Some(LyricRow { text, state, .. }), Some(area)) = (row, area) else {
                         continue;
                     };
-                    let (format, colour) = match state {
-                        RowState::Current => (&f.current, palette::ROSE),
-                        RowState::Past => (&f.other, palette::MUTED),
-                        RowState::Next => (&f.other, palette::SUBTLE),
+                    let (format, style, colour) = match state {
+                        RowState::Current => (&f.current, LyricStyle::Current, palette::ROSE),
+                        RowState::Past => (&f.other, LyricStyle::Other, palette::MUTED),
+                        RowState::Next => (&f.other, LyricStyle::Other, palette::SUBTLE),
                     };
-                    self.text(rt, text, format, player::lyric_row(slot), colour, alpha)?;
+                    let wrapped = self.wrapper.wrap(text, style);
+                    self.text(rt, &wrapped.text, format, area, colour, alpha)?;
                 }
                 Ok(())
             }
-            PlayerLyrics::Plain { rows, first, total } => {
-                for (slot, text) in rows.iter().enumerate() {
-                    self.text(
-                        rt,
-                        text,
-                        &f.plain,
-                        player::lyric_row(slot),
-                        palette::SUBTLE,
-                        alpha,
-                    )?;
+            PlayerLyrics::Plain {
+                rows,
+                lines,
+                first,
+                total,
+            } => {
+                let mut y = player::lyric_row(0).y;
+                for (text, n) in rows.iter().zip(lines) {
+                    let area =
+                        RectF::new(player::PAD, y, player::ROW_WIDTH, player::row_height(*n));
+                    let wrapped = self.wrapper.wrap(text, LyricStyle::Plain);
+                    self.text(rt, &wrapped.text, &f.plain, area, palette::SUBTLE, alpha)?;
+                    y += area.h;
                 }
                 // A thin scroll thumb, only when there is more than fits.
                 if *total > player::LYRIC_ROWS {

@@ -19,6 +19,7 @@ mod media;
 mod pacer;
 mod scene;
 mod strip;
+mod text;
 
 use island_core::{island_rect, scale, Command, Event, Feed, Island, LyricsSource, Rect};
 use island_lyrics::{Cached, LrcLib, Worker};
@@ -309,10 +310,11 @@ fn main() -> Result<()> {
             )),
             None => Session::Windows(media::start(feed.clone())),
         };
+        let wrapper = text::Wrapper::new()?;
         let mut app = App {
             hwnd,
-            island: Island::new(),
-            surface: layered::LayeredSurface::new(hwnd, monitor, dpi)?,
+            island: Island::new().with_measure(wrapper.clone()),
+            surface: layered::LayeredSurface::new(hwnd, monitor, dpi, wrapper)?,
             watching_fullscreen: false,
             strip: strip::Strip::new(strip::Settings::from_env()),
             lyrics: Worker::new(source, feed.clone()),
