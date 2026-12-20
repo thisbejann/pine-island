@@ -123,6 +123,28 @@ shown = {s.rsplit(".", 1)[1]: p for s, p in rules(r"^\.weather-widget \.icon\.\w
 check(set(shown) == set(wopts["icons"]), "every weather icon key has a rule that shows it again")
 check(all(p.get("max-width", "0") != "0" for p in shown.values()), "those rules lift the zero width")
 
+print("notifications popup (issue #20)")
+nopts = widgets["notifications"]["options"]
+check(nopts["icons"]["new"] == "\udb84\udd6b", "unread bell is the bell-with-dot glyph (md-bell_badge)")
+check(nopts["icons"]["default"] == "\udb80\udc9a", "no unread: plain bell")
+check(nopts["menu"]["blur"] is False, "popup blur off (blur makes it see-through)")
+check(nopts["menu"].get("app_icon_size") == 16, "app icons are 16px")
+OPAQUE = re.compile(r"^#[0-9a-fA-F]{6}$")
+layers = [".notification-menu", ".notification-menu .header", ".notification-menu .contents",
+          ".notification-menu .contents .section", ".notification-menu .contents .section-header",
+          ".notification-menu .footer"]
+for sel in layers:
+    bg = [p.get("background-color", "") for s, p in rules(r"^" + re.escape(sel) + r"$")]
+    check(len(bg) == 1 and OPAQUE.match(bg[0]) is not None, f"{sel} has an opaque hex background (the global transparent reset would show what is behind)")
+menu = dict(rules(r"^\.notification-menu$"))[".notification-menu"]
+check(menu["background-color"].lower() == "#191724" and "border-radius" in menu, "popup card is base #191724 with rounded corners")
+item = dict(rules(r"^\.notification-menu \.contents \.item$"))[".notification-menu .contents .item"]
+check(item["background-color"].lower() == "#302d47" and "padding" in item, "each row is a #302d47 pill with padding")
+body = dict(rules(r"^\.notification-menu \.contents \.item \.body$"))[".notification-menu .contents .item .body"]
+check(re.fullmatch(r"\d+px", body.get("max-height", "")) and int(body["max-height"][:-2]) <= 2 * 18, "body is cut to two lines (max-height)")
+for sel in (".header .clear-all", ".header .title", ".footer .label", ".contents .item .time", ".contents .section-header .name"):
+    check(bool(rules(r"^\.notification-menu " + re.escape(sel) + r"$")), f"styled: .notification-menu {sel}")
+
 print("no secret in the repo")
 raw = (BAR / "config.yaml").read_text(encoding="utf-8")
 check(widgets["weather"]["options"]["api_key"] == "$env:YASB_WEATHER_API_KEY", "API key is read from .env")

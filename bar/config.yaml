@@ -185,7 +185,7 @@ widgets:
       hide_empty: false
       tooltip: false
       icons:
-        new: "\udb80\udc9e"
+        new: "\udb84\udd6b"
         default: "\udb80\udc9a"
       menu:
         blur: false
@@ -195,6 +195,7 @@ widgets:
         alignment: "right"
         direction: "down"
         offset_top: 8
+        app_icon_size: 16
       callbacks:
         on_left: "toggle_menu"
         on_middle: "clear_notifications"
