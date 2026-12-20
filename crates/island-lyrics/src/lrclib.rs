@@ -261,9 +261,9 @@ impl Candidate {
     }
 }
 
-/// The first upload (the exact match, else the closest length) unless more uploads
-/// contradict its timing than share it; then the contradicting upload most others
-/// agree with, the earliest on a tie.
+/// The first upload (the exact match, else the closest length), unless more uploads
+/// contradict its timing than back it (itself included) and one of those contradicting
+/// it is backed by more uploads than it is: then that one, the earliest on a tie.
 fn agreed(pool: Vec<Candidate>) -> Option<String> {
     let first = pool.first()?;
     let backing = |c: &Candidate| {
@@ -277,12 +277,12 @@ fn agreed(pool: Vec<Candidate>) -> Option<String> {
         .filter(|o| first.agrees(o) == Some(false))
         .collect();
     let mut pick = first;
-    if contra.len() > backing(first) {
-        let mut top = 0;
+    let mut most = backing(first);
+    if contra.len() > most {
         for c in contra {
-            let v = backing(c);
-            if v > top {
-                (pick, top) = (c, v);
+            let backers = backing(c);
+            if backers > most {
+                (pick, most) = (c, backers);
             }
         }
     }

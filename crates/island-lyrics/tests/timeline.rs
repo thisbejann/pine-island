@@ -1,4 +1,4 @@
-//! Issue #19: timeline reports as players really send them (stamped late, stamped in
+//! Issue #19: timeline reports as media sessions really send them (stamped late, stamped in
 //! the future, jittery, out of order, while buffering, around ads, in storms) through
 //! the real Island core, the real LRCLIB client and cache, and a stub lrclib.net.
 //! The song is 200 s; its lines start at 10, 20 and 30 s.
@@ -185,7 +185,7 @@ fn a_rate_change_mid_line_retimes_the_next_line() {
     let (mut rig, ..) = playing();
     refresh(&mut rig, Playback::Playing, 12.0, Some(0.0), 1.0);
     assert_eq!(after(&mut rig, 2.0), "First line");
-    // At 14 s the player goes to 2x: 6 s of song left, 3 s of clock.
+    // At 14 s the session goes to 2x: 6 s of song left, 3 s of clock.
     refresh(&mut rig, Playback::Playing, 14.0, Some(0.0), 2.0);
     assert_eq!(after(&mut rig, 2.9), "First line");
     assert_eq!(after(&mut rig, 0.2), "Second line");

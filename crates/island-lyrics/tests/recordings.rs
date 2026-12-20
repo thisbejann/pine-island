@@ -245,15 +245,11 @@ fn a_shifted_majority_wins_even_when_the_offset_is_under_a_line() {
     );
 }
 
-#[test]
-fn lyrics_cached_by_the_old_pick_are_looked_up_again_once() {
-    let stub = stub(
-        Some(album(1, 262.0)),
-        vec![album(1, 262.0), video(2, 262.0), video(3, 262.0)],
-    );
+/// What the previous release left on disk for the song: the album-timed lyrics, in a
+/// file with no record of how they were picked.
+fn old_pick_cache() -> TempDir {
+    let stub = stub(Some(album(1, 262.0)), vec![]);
     let cache = TempDir::new();
-    // What the previous release left on disk for this song: the exact match's lyrics,
-    // in a file with no record of how they were picked.
     {
         let mut rig = Rig::new(&stub.url, cache.0.clone());
         rig.start("Nautilus", "Yorushika", None, 262.021, ms(0));
@@ -269,6 +265,16 @@ fn lyrics_cached_by_the_old_pick_are_looked_up_again_once() {
     entry["lrc"] = lrc_at(&ALBUM, as_is).into();
     entry.as_object_mut().unwrap().remove("pick");
     std::fs::write(&file, entry.to_string()).unwrap();
+    cache
+}
+
+#[test]
+fn lyrics_cached_by_the_old_pick_are_looked_up_again_once() {
+    let cache = old_pick_cache();
+    let stub = stub(
+        Some(album(1, 262.0)),
+        vec![album(1, 262.0), video(2, 262.0), video(3, 262.0)],
+    );
 
     let before = stub.count();
     assert_eq!(
@@ -280,4 +286,41 @@ fn lyrics_cached_by_the_old_pick_are_looked_up_again_once() {
     assert!(lookup > 0);
     assert_eq!(winner_with(&stub, &cache.0), "video");
     assert_eq!(stub.count() - before, lookup, "then answered from disk");
+}
+
+#[test]
+fn offline_the_old_pick_still_shows_and_is_redone_once_back_online() {
+    let cache = old_pick_cache();
+    let down = Stub::start(|_| Reply::Json(503, "down".into()));
+    assert_eq!(
+        winner_with(&down, &cache.0),
+        "album",
+        "old lyrics beat none"
+    );
+    let up = stub(
+        Some(album(1, 262.0)),
+        vec![album(1, 262.0), video(2, 262.0), video(3, 262.0)],
+    );
+    assert_eq!(
+        winner_with(&up, &cache.0),
+        "video",
+        "picked anew once online"
+    );
+}
+
+#[test]
+fn uploads_that_all_disagree_keep_the_exact_match() {
+    // Three timings, none backed by a second upload: nothing outvotes the exact match.
+    let late = |id| {
+        let times: Vec<f64> = ALBUM.iter().map(|t| t + 20.0).collect();
+        record_id(
+            id,
+            "Nautilus",
+            "Yorushika",
+            262.0,
+            Some(&lrc_at(&times, as_is)),
+        )
+    };
+    let stub = stub(Some(album(1, 262.0)), vec![video(2, 262.0), late(3)]);
+    assert_eq!(winner(&stub), "album");
 }

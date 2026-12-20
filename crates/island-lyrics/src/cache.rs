@@ -14,7 +14,7 @@ const MISS_TTL_SECS: u64 = 24 * 60 * 60;
 /// Which rule picked the lyrics among LRCLIB's uploads. Found lyrics picked by an older
 /// rule are looked up again: 2 stopped trusting an exact match that most uploads of
 /// the same length contradict (#19).
-const PICK: u64 = 2;
+const PICK_RULE_VERSION: u64 = 2;
 /// Cache files bigger than this are corrupt or foreign.
 const MAX_FILE_BYTES: u64 = 2 << 20;
 
@@ -39,7 +39,9 @@ impl<S: LyricsSource> Cached<S> {
             .join(format!("{:016x}.json", fnv1a(&identity(key))))
     }
 
-    fn load(&self, key: &TrackKey) -> Option<LyricsOutcome> {
+    /// What the cache holds for `key`, and whether it is still to be trusted as is:
+    /// `false` for found lyrics picked by an older rule.
+    fn load(&self, key: &TrackKey) -> Option<(LyricsOutcome, bool)> {
         let path = self.path(key);
         if std::fs::metadata(&path).ok()?.len() > MAX_FILE_BYTES {
             return None;
@@ -50,7 +52,8 @@ impl<S: LyricsSource> Cached<S> {
         }
         match entry.get("lrc")? {
             Value::String(lrc) if !lrc.is_empty() => {
-                (entry.get("pick")?.as_u64()? == PICK).then(|| LyricsOutcome::Found(lrc.clone()))
+                let current = entry.get("pick").and_then(Value::as_u64) == Some(PICK_RULE_VERSION);
+                Some((LyricsOutcome::Found(lrc.clone()), current))
             }
             Value::Null => {
                 let at = entry.get("at")?.as_u64()?;
@@ -62,9 +65,9 @@ impl<S: LyricsSource> Cached<S> {
                 // Plain words are a miss for synced lyrics: asked again after a day.
                 match entry.get("plain") {
                     Some(Value::String(text)) if !text.is_empty() => {
-                        Some(LyricsOutcome::Plain(text.clone()))
+                        Some((LyricsOutcome::Plain(text.clone()), true))
                     }
-                    _ => Some(LyricsOutcome::NotFound),
+                    _ => Some((LyricsOutcome::NotFound, true)),
                 }
             }
             _ => None,
@@ -79,7 +82,7 @@ impl<S: LyricsSource> Cached<S> {
             LyricsOutcome::Failed => return,
         };
         let entry = json!({
-            "key": identity(key), "at": (self.now)(), "pick": PICK, "lrc": lrc, "plain": plain,
+            "key": identity(key), "at": (self.now)(), "pick": PICK_RULE_VERSION, "lrc": lrc, "plain": plain,
         });
         let _ = std::fs::create_dir_all(&self.dir);
         // Write beside, then rename: a crash leaves the old file or none, never half a file.
@@ -99,12 +102,19 @@ impl<S: LyricsSource> Cached<S> {
 
 impl<S: LyricsSource> LyricsSource for Cached<S> {
     fn fetch(&self, request: &LookupRequest) -> LyricsOutcome {
-        if let Some(hit) = self.load(&request.key) {
-            return hit;
+        let stale = match self.load(&request.key) {
+            Some((hit, true)) => return hit,
+            Some((old, false)) => Some(old),
+            None => None,
+        };
+        match (self.inner.fetch(request), stale) {
+            // Offline: the old pick still beats no lyrics, and stays to be redone later.
+            (LyricsOutcome::Failed, Some(old)) => old,
+            (outcome, _) => {
+                self.store(&request.key, &outcome);
+                outcome
+            }
         }
-        let outcome = self.inner.fetch(request);
-        self.store(&request.key, &outcome);
-        outcome
     }
 }
 

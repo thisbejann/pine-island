@@ -37,8 +37,8 @@ fn lrc(first: &str) -> String {
 fn the_exact_match_wins_when_no_upload_outvotes_it_and_the_lyric_line_follows_the_song() {
     let stub = stub_with(
         Some(record(SONG, "Rick Astley", 213.0, Some(LRC))),
-        // The search answers an upload that shares no timing with it: one vote each,
-        // and a tie goes to the exact match.
+        // The search answers an upload too short to compare with it (one line): it
+        // cannot contradict the exact match.
         format!(
             "[{}]",
             record("Other", "Other", 213.0, Some("[00:01.00]wrong"))

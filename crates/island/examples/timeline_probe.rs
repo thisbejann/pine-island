@@ -1,7 +1,8 @@
 //! Logs the current media session's raw timeline reports, one JSON line per poll:
 //! `cargo run -p island --example timeline_probe [interval_ms]`.
 //! Fields: wall-clock ms (unix), status, position/start/end s, LastUpdatedTime (unix ms),
-//! the extrapolated position the Island would compute, and the title.
+//! a rough extrapolated position (stamp age × rate, without the core's guards on odd
+//! stamps), and the title.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::Media::Control::*;
