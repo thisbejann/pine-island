@@ -1,0 +1,338 @@
+# Integration + adversarial tests for bar\install.ps1.
+# Runs the real script, end to end, as a child process against throw-away fake config folders.
+# Usage: powershell -NoProfile -File bar\tests\install.tests.ps1
+$ErrorActionPreference = 'Stop'
+$Repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+$Install = Join-Path $Repo 'bar\install.ps1'
+$Root = Join-Path ([IO.Path]::GetTempPath()) ("pine island tests " + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $Root | Out-Null
+
+$script:fail = 0; $script:pass = 0
+$FakeKey = 'FAKEKEY-0123456789abcdef'
+
+function Ok([bool]$cond, [string]$msg) {
+  if ($cond) { $script:pass++; Write-Host "  ok   $msg" }
+  else { $script:fail++; Write-Host "  FAIL $msg" -ForegroundColor Red }
+}
+function Test([string]$name, [scriptblock]$body) {
+  Write-Host $name
+  try { & $body } catch { $script:fail++; Write-Host "  FAIL threw: $($_.Exception.Message)" -ForegroundColor Red }
+}
+function New-Case([string]$name) {
+  $d = Join-Path $Root $name
+  New-Item -ItemType Directory -Path $d | Out-Null
+  $d
+}
+function Seed-Config([string]$dir, [string]$key = $FakeKey, [string]$marker = 'old-config') {
+  New-Item -ItemType Directory -Path $dir -Force | Out-Null
+  # Never write through an existing (hard) link: that would rewrite the repo's own files.
+  foreach ($n in 'config.yaml', 'styles.css') { if (Test-Path -LiteralPath (Join-Path $dir $n)) { Remove-Item -LiteralPath (Join-Path $dir $n) -Force } }
+  $keyLine = if ($key) { "      api_key: $key" } else { '      # no key here' }
+  [IO.File]::WriteAllText((Join-Path $dir 'config.yaml'), "# $marker`r`nwidgets:`r`n  weather:`r`n    type: `"yasb.weather.WeatherWidget`"`r`n    options:`r`n$keyLine`r`n")
+  [IO.File]::WriteAllText((Join-Path $dir 'styles.css'), "/* $marker */`r`n")
+}
+# Runs install.ps1 in a separate powershell; returns @{ Code; Out }
+function Run-Install([string]$cfg, [string]$mode = 'Auto', [string]$cwd = $Root, [string]$script = $Install) {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = 'powershell.exe'
+  $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$script`" -ConfigDir `"$cfg`" -LinkType $mode"
+  $psi.WorkingDirectory = $cwd
+  $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.UseShellExecute = $false
+  $p = [Diagnostics.Process]::Start($psi)
+  $out = $p.StandardOutput.ReadToEnd() + $p.StandardError.ReadToEnd()
+  $p.WaitForExit()
+  @{ Code = $p.ExitCode; Out = $out }
+}
+function Backups([string]$cfg) {
+  @(Get-ChildItem -LiteralPath (Split-Path $cfg) -Directory -Filter ((Split-Path $cfg -Leaf) + '.backup-*') -ErrorAction SilentlyContinue)
+}
+# A throw-away copy of the bar folder under $Root, so hard links stay on one drive (CI keeps the repo on D:, temp on C:).
+function New-RepoCopy([string]$name) {
+  $d = Join-Path (New-Case $name) 'repo\bar'; New-Item -ItemType Directory -Path $d -Force | Out-Null
+  Copy-Item "$Repo\bar\install.ps1", "$Repo\bar\config.yaml", "$Repo\bar\styles.css" $d
+  $d
+}
+function Read([string]$p) { [IO.File]::ReadAllText($p) }
+function Is-Linked([string]$p, [string]$src) {
+  $i = Get-Item -LiteralPath $p -Force
+  if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { return (@($i.Target) -contains $src) }
+  $n = & fsutil hardlink list $p
+  return (@($n | ForEach-Object { $_.Trim() }) -contains ($src.Substring(2)))
+}
+function Env-Key([string]$cfg) {
+  $m = [regex]::Match((Read (Join-Path $cfg '.env')), 'YASB_WEATHER_API_KEY=(.*)')
+  if ($m.Success) { $m.Groups[1].Value.Trim() } else { $null }
+}
+
+# Symlinks need Developer Mode or elevation. CI has them; a plain local shell may not.
+$probe = Join-Path $Root 'probe'; New-Item -ItemType Directory -Path $probe | Out-Null
+[IO.File]::WriteAllText("$probe\a", 'x')
+$CanSymlink = $true
+try { New-Item -ItemType SymbolicLink -Path "$probe\l" -Target "$probe\a" | Out-Null } catch { $CanSymlink = $false }
+if (-not $CanSymlink -and $env:CI) { Write-Host 'FAIL: CI must be able to create symlinks'; exit 1 }
+if (-not $CanSymlink) { Write-Host 'note: symlinks unavailable here; using the hard-link path for the install tests' }
+$Mode = if ($CanSymlink) { 'Symlink' } else { 'HardLink' }
+$SrcCfg = Join-Path $Repo 'bar\config.yaml'; $SrcCss = Join-Path $Repo 'bar\styles.css'
+$HashCfg = (Get-FileHash $SrcCfg).Hash; $HashCss = (Get-FileHash $SrcCss).Hash
+
+Test 'fresh install over an existing config' {
+  $c = Join-Path (New-Case 'fresh') 'yasb'; Seed-Config $c
+  $r = Run-Install $c $Mode
+  Ok ($r.Code -eq 0) 'exits 0'
+  Ok (Is-Linked "$c\config.yaml" $SrcCfg) 'config.yaml linked to the repo'
+  Ok (Is-Linked "$c\styles.css" $SrcCss) 'styles.css linked to the repo'
+  $b = Backups $c
+  Ok ($b.Count -eq 1) 'exactly one backup'
+  Ok ((Read "$($b[0].FullName)\config.yaml") -match 'old-config') 'backup holds the old config'
+  Ok ((Read "$($b[0].FullName)\styles.css") -match 'old-config') 'backup holds the old stylesheet'
+  Ok ((Env-Key $c) -eq $FakeKey) '.env holds the key from the old config'
+  Ok (-not ($r.Out -match [regex]::Escape($FakeKey))) 'the key is never printed'
+  Ok ((Read "$c\config.yaml") -notmatch [regex]::Escape($FakeKey)) 'installed config holds no key'
+}
+
+Test 're-running three times never touches the backup' {
+  $c = Join-Path (New-Case 'rerun') 'yasb'; Seed-Config $c
+  Run-Install $c $Mode | Out-Null
+  $b1 = (Backups $c)[0].FullName
+  $before = Read "$b1\config.yaml"
+  1..3 | ForEach-Object { $r = Run-Install $c $Mode; Ok ($r.Code -eq 0) "re-run $_ exits 0" }
+  Ok ((Backups $c).Count -eq 1) 'still exactly one backup'
+  Ok ((Read "$b1\config.yaml") -eq $before -and $before -match 'old-config') 'backup content unchanged and still the original'
+  Ok ((Env-Key $c) -eq $FakeKey) '.env key unchanged'
+  Ok ((Run-Install $c $Mode).Out -match 'Already installed') 'reports already installed'
+}
+
+Test 'user swaps in a new real config later: new backup, old backup kept' {
+  $c = Join-Path (New-Case 'swap') 'yasb'; Seed-Config $c
+  Run-Install $c $Mode | Out-Null
+  Remove-Item "$c\config.yaml" -Force; Seed-Config $c $null 'second-config'
+  Run-Install $c $Mode | Out-Null
+  $b = Backups $c
+  Ok ($b.Count -eq 2) 'a second backup is made'
+  Ok (@($b | Where-Object { (Read "$($_.FullName)\config.yaml") -match 'old-config' }).Count -eq 1) 'first backup still holds the original'
+  Ok (@($b | Where-Object { (Read "$($_.FullName)\config.yaml") -match 'second-config' }).Count -eq 1) 'second backup holds the swapped config'
+  Ok ((Env-Key $c) -eq $FakeKey) 'the key is kept when the new config has none'
+}
+
+Test 'backup name already taken (stale backup)' {
+  $c = Join-Path (New-Case 'stale') 'yasb'; Seed-Config $c
+  Run-Install $c $Mode | Out-Null
+  $first = (Backups $c)[0]
+  Remove-Item "$c\config.yaml" -Force; Seed-Config $c $null 'again'
+  # Make the next timestamp collide with the first backup by renaming to a name for "now".
+  Run-Install $c $Mode | Out-Null
+  Ok ((Backups $c).Count -eq 2) 'two distinct backups'
+  Ok ((Read "$($first.FullName)\config.yaml") -match 'old-config') 'the first backup was not overwritten'
+  # Pre-create backups for every second in the next few seconds, then install.
+  $c2 = Join-Path (New-Case 'stale2') 'yasb'; Seed-Config $c2
+  0..20 | ForEach-Object {
+    $n = "$c2.backup-" + (Get-Date).AddSeconds($_).ToString('yyyyMMdd-HHmmss')
+    New-Item -ItemType Directory -Path $n | Out-Null; [IO.File]::WriteAllText("$n\config.yaml", 'STALE')
+  }
+  $r = Run-Install $c2 $Mode
+  Ok ($r.Code -eq 0) 'install succeeds with colliding backup names'
+  Ok ((Backups $c2).Count -eq 22) 'a new unique backup was added'
+  Ok (@(Backups $c2 | Where-Object { (Read "$($_.FullName)\config.yaml") -match 'old-config' }).Count -eq 1) 'real backup holds the old config'
+  Ok (@(Backups $c2 | Where-Object { (Read "$($_.FullName)\config.yaml") -eq 'STALE' }).Count -eq 21) 'stale backups untouched'
+}
+
+Test 'config folder missing entirely' {
+  $c = Join-Path (Join-Path (New-Case 'missing') 'deep') 'yasb'
+  $r = Run-Install $c $Mode
+  Ok ($r.Code -eq 0) 'exits 0'
+  Ok (Is-Linked "$c\config.yaml" $SrcCfg) 'config linked'
+  Ok ((Backups $c).Count -eq 0) 'no backup of nothing'
+  Ok (Test-Path "$c\.env") '.env created'
+  Ok ($r.Out -match 'No weather API key') 'warns that the key is missing'
+}
+
+Test 'old config without an api_key' {
+  $c = Join-Path (New-Case 'nokey') 'yasb'; Seed-Config $c $null
+  $r = Run-Install $c $Mode
+  Ok ($r.Code -eq 0) 'exits 0'
+  Ok ((Backups $c).Count -eq 1) 'still backed up'
+  Ok ([string]::IsNullOrEmpty((Env-Key $c))) '.env key is empty'
+  Ok ($r.Out -match 'No weather API key') 'warns'
+}
+
+Test 'old config already reads the key from the environment' {
+  $c = Join-Path (New-Case 'envref') 'yasb'; Seed-Config $c '"$env:YASB_WEATHER_API_KEY"'
+  $r = Run-Install $c $Mode
+  Ok ([string]::IsNullOrEmpty((Env-Key $c))) 'the placeholder is not copied in as a key'
+}
+
+Test 'only the weather widget api_key is taken, quoted # kept' {
+  $c = Join-Path (New-Case 'otherkey') 'yasb'; New-Item -ItemType Directory -Path $c | Out-Null
+  $cfg = "widgets:`r`n  ai_chat:`r`n    type: `"yasb.ai_chat.AiChatWidget`"`r`n    options:`r`n      api_key: `"OTHER-WIDGET-KEY`"`r`n" +
+    "  weather:`r`n    type: 'yasb.weather.WeatherWidget'  # weather`r`n    options:`r`n      api_key: `"ab#cd-$FakeKey`"  # quoted`r`n"
+  [IO.File]::WriteAllText("$c\config.yaml", $cfg); [IO.File]::WriteAllText("$c\styles.css", '/* x */')
+  $r = Run-Install $c $Mode
+  Ok ($r.Code -eq 0) 'exits 0'
+  Ok ((Env-Key $c) -eq "ab#cd-$FakeKey") '.env holds the weather key, whole, not the other widget key'
+  Ok (-not ($r.Out -match 'OTHER-WIDGET-KEY|ab#cd')) 'no key printed'
+}
+
+Test 'a key already in .env wins and survives' {
+  $c = Join-Path (New-Case 'envwins') 'yasb'; Seed-Config $c
+  [IO.File]::WriteAllText("$c\.env", "OTHER=1`r`nYASB_WEATHER_API_KEY=ENVKEY-777`r`n")
+  Run-Install $c $Mode | Out-Null
+  Ok ((Env-Key $c) -eq 'ENVKEY-777') 'existing key kept'
+  Ok ((Read "$c\.env") -match 'OTHER=1') 'other variables kept'
+}
+
+Test 'a deleted .env is restored from the backup' {
+  $c = Join-Path (New-Case 'restore') 'yasb'; Seed-Config $c
+  Run-Install $c $Mode | Out-Null
+  Remove-Item "$c\.env" -Force
+  Run-Install $c $Mode | Out-Null
+  Ok ((Env-Key $c) -eq $FakeKey) 'key recovered from the backup'
+}
+
+Test '.env has no byte-order mark' {
+  $c = Join-Path (New-Case 'bom') 'yasb'; Seed-Config $c
+  Run-Install $c $Mode | Out-Null
+  $bytes = [IO.File]::ReadAllBytes("$c\.env")
+  Ok (-not ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB)) 'no BOM'
+}
+
+Test 'existing symlink pointing somewhere else' {
+  if (-not $CanSymlink) { Write-Host '  skip (no symlinks here)'; return }
+  $c = Join-Path (New-Case 'foreignlink') 'yasb'; New-Item -ItemType Directory -Path $c | Out-Null
+  $elsewhere = Join-Path $Root 'elsewhere.yaml'; [IO.File]::WriteAllText($elsewhere, "# foreign`r`n    type: yasb.weather.WeatherWidget`r`n    options:`r`n      api_key: $FakeKey`r`n")
+  New-Item -ItemType SymbolicLink -Path "$c\config.yaml" -Target $elsewhere | Out-Null
+  [IO.File]::WriteAllText("$c\styles.css", '/* foreign css */')
+  $r = Run-Install $c 'Symlink'
+  Ok ($r.Code -eq 0) 'exits 0'
+  Ok (Is-Linked "$c\config.yaml" $SrcCfg) 'link retargeted to the repo'
+  $b = (Backups $c)[0].FullName
+  Ok (-not ((Get-Item "$b\config.yaml" -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) 'backup holds a real file, not a link'
+  Ok ((Read "$b\config.yaml") -match 'foreign') 'backup holds the foreign link target content'
+  Ok ((Read $elsewhere) -match 'foreign') 'the foreign target itself is untouched'
+}
+
+Test 'a dangling symlink (repo moved or deleted) is replaced' {
+  if (-not $CanSymlink) { Write-Host '  skip (no symlinks here)'; return }
+  $c = Join-Path (New-Case 'dangling') 'yasb'; New-Item -ItemType Directory -Path $c | Out-Null
+  $gone = Join-Path $Root 'old repo\config.yaml'; New-Item -ItemType Directory -Path (Split-Path $gone) | Out-Null
+  [IO.File]::WriteAllText($gone, 'x'); New-Item -ItemType SymbolicLink -Path "$c\config.yaml" -Target $gone | Out-Null
+  Remove-Item -LiteralPath (Split-Path $gone) -Recurse -Force
+  [IO.File]::WriteAllText("$c\styles.css", '/* user css */')
+  $r = Run-Install $c 'Symlink'
+  Ok ($r.Code -eq 0) "exits 0 $(if ($r.Code) { $r.Out })"
+  Ok (Is-Linked "$c\config.yaml" $SrcCfg) 'config.yaml relinked to the repo'
+  Ok (-not (Test-Path "$c\config.yaml.pine-old")) 'no leftovers'
+  $r2 = Run-Install $c 'Symlink'
+  Ok ($r2.Out -match 'Already installed') 'then idempotent'
+}
+
+Test 'read-only config and stylesheet' {
+  $c = Join-Path (New-Case 'readonly') 'yasb'; Seed-Config $c
+  (Get-Item "$c\config.yaml").IsReadOnly = $true; (Get-Item "$c\styles.css").IsReadOnly = $true
+  $r = Run-Install $c $Mode
+  Ok ($r.Code -eq 0) 'exits 0'
+  Ok (Is-Linked "$c\config.yaml" $SrcCfg) 'replaced despite read-only'
+  Ok ((Read "$((Backups $c)[0].FullName)\config.yaml") -match 'old-config') 'backup is intact'
+  Ok (-not (Get-Item "$((Backups $c)[0].FullName)\config.yaml").IsReadOnly) 'backup is not read-only'
+}
+
+Test 'read-only .env' {
+  $c = Join-Path (New-Case 'readonlyenv') 'yasb'; Seed-Config $c
+  [IO.File]::WriteAllText("$c\.env", 'YASB_WEATHER_API_KEY='); (Get-Item "$c\.env").IsReadOnly = $true
+  $r = Run-Install $c $Mode
+  Ok ($r.Code -eq 0 -and (Env-Key $c) -eq $FakeKey) 'key written into a read-only .env'
+}
+
+Test 'paths with spaces, run from another working directory' {
+  $base = New-Case 'sp ace s'
+  $copy = Join-Path $base 'my repo\bar'; New-Item -ItemType Directory -Path $copy -Force | Out-Null
+  Copy-Item "$Repo\bar\install.ps1", "$Repo\bar\config.yaml", "$Repo\bar\styles.css" $copy
+  $c = Join-Path $base 'my config\yasb dir'; Seed-Config $c
+  $elsewhere = Join-Path $base 'some where else'; New-Item -ItemType Directory -Path $elsewhere | Out-Null
+  $r = Run-Install $c $Mode $elsewhere (Join-Path $copy 'install.ps1')
+  Ok ($r.Code -eq 0) 'exits 0'
+  Ok (Is-Linked "$c\config.yaml" (Join-Path $copy 'config.yaml')) 'linked to the copied repo, not the cwd'
+  Ok ((Env-Key $c) -eq $FakeKey) '.env written'
+  $r2 = Run-Install $c $Mode $elsewhere (Join-Path $copy 'install.ps1')
+  Ok ($r2.Out -match 'Already installed') 'idempotent with spaces too'
+}
+
+Test 'a relative ConfigDir resolves against the PowerShell location' {
+  $base = New-Case 'relative'; $c = Join-Path $base 'yasb'; Seed-Config $c
+  # Set-Location moves PowerShell's location but not the process folder, as in an open session after cd.
+  $cmd = "Set-Location -LiteralPath '$base'; & '$Install' -ConfigDir '.\yasb' -LinkType $Mode; exit `$LASTEXITCODE"
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = 'powershell.exe'; $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -Command `"$cmd`""
+  $psi.WorkingDirectory = $Root; $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+  $p = [Diagnostics.Process]::Start($psi); $out = $p.StandardOutput.ReadToEnd() + $p.StandardError.ReadToEnd(); $p.WaitForExit()
+  Ok ($p.ExitCode -eq 0) "exits 0 $(if ($p.ExitCode) { $out })"
+  Ok (Is-Linked "$c\config.yaml" $SrcCfg) 'installed into <location>\yasb'
+  Ok (-not (Test-Path (Join-Path $Root 'yasb'))) 'nothing made under the process folder'
+}
+
+Test 'the install is interrupted-safe: a mismatching repo file stops before changes' {
+  $base = New-Case 'norepo'; $copy = Join-Path $base 'bar'; New-Item -ItemType Directory -Path $copy | Out-Null
+  Copy-Item "$Repo\bar\install.ps1", "$Repo\bar\config.yaml" $copy   # styles.css deliberately missing
+  $c = Join-Path $base 'yasb'; Seed-Config $c
+  $r = Run-Install $c $Mode $Root (Join-Path $copy 'install.ps1')
+  Ok ($r.Code -ne 0) 'fails'
+  Ok ((Read "$c\config.yaml") -match 'old-config') 'old config untouched'
+  Ok ((Backups $c).Count -eq 0) 'no half-made backup'
+}
+
+Test 'hard-link fallback is idempotent' {
+  $rc = New-RepoCopy 'hard'; $inst = Join-Path $rc 'install.ps1'
+  $c = Join-Path (Split-Path (Split-Path $rc)) 'yasb'; Seed-Config $c
+  Run-Install $c 'HardLink' $Root $inst | Out-Null
+  Ok (Is-Linked "$c\config.yaml" (Join-Path $rc 'config.yaml')) 'hard-linked'
+  Run-Install $c 'HardLink' $Root $inst | Out-Null; Run-Install $c 'HardLink' $Root $inst | Out-Null
+  Ok ((Backups $c).Count -eq 1) 'one backup after three runs'
+  Ok ((Run-Install $c 'HardLink' $Root $inst).Out -match 'Already installed') 'recognised as installed'
+}
+
+Test 'a link that cannot be made leaves the old config in place' {
+  # Hard links cannot cross drives; when the temp folder and the repo are on different drives this is a real failure.
+  $other = [IO.Path]::GetPathRoot($Root) -ne [IO.Path]::GetPathRoot($Repo)
+  if (-not $other) { Write-Host '  skip (repo and temp share a drive)'; return }
+  $c = Join-Path (New-Case 'xdrive') 'yasb'; Seed-Config $c
+  $r = Run-Install $c 'HardLink'
+  Ok ($r.Code -ne 0) 'fails loudly'
+  Ok ((Read "$c\config.yaml") -match 'old-config' -and (Read "$c\styles.css") -match 'old-config') 'old config and stylesheet still in place'
+  Ok ((Backups $c).Count -eq 1) 'and backed up'
+  Ok (-not (Test-Path "$c\config.yaml.pine-old")) 'no leftovers'
+}
+Test 'a hard link broken by git or an editor is healed without a pointless backup' {
+  $rc = New-RepoCopy 'broken'; $inst = Join-Path $rc 'install.ps1'
+  $c = Join-Path (Split-Path (Split-Path $rc)) 'yasb'; Seed-Config $c
+  Run-Install $c 'HardLink' $Root $inst | Out-Null
+  # Replace the linked file with an identical independent copy, as a git checkout would.
+  $bytes = [IO.File]::ReadAllBytes("$c\config.yaml"); Remove-Item "$c\config.yaml" -Force; [IO.File]::WriteAllBytes("$c\config.yaml", $bytes)
+  Ok (-not (Is-Linked "$c\config.yaml" (Join-Path $rc 'config.yaml'))) 'link is broken'
+  $r = Run-Install $c 'HardLink' $Root $inst
+  Ok ($r.Code -eq 0 -and (Is-Linked "$c\config.yaml" (Join-Path $rc 'config.yaml'))) 'link restored'
+  Ok ((Backups $c).Count -eq 1) 'no extra backup of an identical copy'
+}
+
+Test 'repo holds no secret' {
+  $tracked = & git -C $Repo ls-files --cached --others --exclude-standard
+  $hits = @()
+  foreach ($f in $tracked) {
+    $p = Join-Path $Repo $f
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
+    if ($f -match '\.(png|jpg|gif|ico|woff2?)$' -or $f -like 'bar/tests/*') { continue }
+    $t = [IO.File]::ReadAllText($p)
+    if ($t -match $FakeKey) { $hits += $f }
+    if ($f -like 'bar/*.yaml' -and $t -match '(?m)^\s*api_key:\s*(?!"\$env:)\S') { $hits += "$f (literal api_key)" }
+  }
+  Ok ($hits.Count -eq 0) ('no literal API key in tracked files' + $(if ($hits) { ': ' + ($hits -join ', ') }))
+  $ignored = & git -C $Repo check-ignore 'bar/.env' '.env'
+  Ok (@($ignored).Count -eq 2) '.env is gitignored'
+}
+
+Test "the tests left the repo files untouched" {
+  Ok ((Get-FileHash $SrcCfg).Hash -eq $HashCfg -and (Get-FileHash $SrcCss).Hash -eq $HashCss) "config.yaml and styles.css unchanged (hard links must never be written through)"
+}
+
+Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue
+Write-Host ""
+Write-Host "$script:pass passed, $script:fail failed"
+if ($script:fail -gt 0) { exit 1 }
