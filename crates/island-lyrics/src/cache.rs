@@ -49,19 +49,29 @@ impl<S: LyricsSource> Cached<S> {
                 let at = entry.get("at")?.as_u64()?;
                 let now = (self.now)();
                 // A stamp from the future is not to be trusted either.
-                (at <= now && now - at < MISS_TTL_SECS).then_some(LyricsOutcome::NotFound)
+                if !(at <= now && now - at < MISS_TTL_SECS) {
+                    return None;
+                }
+                // Plain words are a miss for synced lyrics: asked again after a day.
+                match entry.get("plain") {
+                    Some(Value::String(text)) if !text.is_empty() => {
+                        Some(LyricsOutcome::Plain(text.clone()))
+                    }
+                    _ => Some(LyricsOutcome::NotFound),
+                }
             }
             _ => None,
         }
     }
 
     fn store(&self, key: &TrackKey, outcome: &LyricsOutcome) {
-        let lrc = match outcome {
-            LyricsOutcome::Found(lrc) => json!(lrc),
-            LyricsOutcome::NotFound => Value::Null,
+        let (lrc, plain) = match outcome {
+            LyricsOutcome::Found(lrc) => (json!(lrc), Value::Null),
+            LyricsOutcome::Plain(text) => (Value::Null, json!(text)),
+            LyricsOutcome::NotFound => (Value::Null, Value::Null),
             LyricsOutcome::Failed => return,
         };
-        let entry = json!({ "key": identity(key), "at": (self.now)(), "lrc": lrc });
+        let entry = json!({ "key": identity(key), "at": (self.now)(), "lrc": lrc, "plain": plain });
         let _ = std::fs::create_dir_all(&self.dir);
         // Write beside, then rename: a crash leaves the old file or none, never half a file.
         static SEQ: AtomicU64 = AtomicU64::new(0);

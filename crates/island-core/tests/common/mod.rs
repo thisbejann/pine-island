@@ -135,6 +135,10 @@ impl FakeMedia {
             rate,
         });
     }
+    /// A click on the window, queued behind whatever the sources pushed before it.
+    pub fn click(&self, at: (f32, f32)) {
+        self.feed.push(Event::Click { x: at.0, y: at.1 });
+    }
     /// A lookup finished (what the lyrics adapter pushes).
     pub fn lyrics(&self, key: &TrackKey, outcome: LyricsOutcome) {
         self.feed.push(Event::Lyrics {
@@ -177,4 +181,79 @@ impl Harness {
     pub fn text(&self) -> &str {
         &self.island.view().text
     }
+}
+
+// ---- the Player ----
+
+use island_core::player::{self, Hit, PlayerLyrics, PlayerView, RectF};
+
+pub fn centre(r: RectF) -> (f32, f32) {
+    r.centre()
+}
+
+impl Harness {
+    /// A click at a point of the window, in DIPs.
+    pub fn click(&mut self, at: (f32, f32)) -> Vec<Command> {
+        self.island.handle(Event::Click { x: at.0, y: at.1 })
+    }
+
+    /// A click on the Island, as the user would make it.
+    pub fn click_island(&mut self) -> Vec<Command> {
+        self.click((100.0, 16.0))
+    }
+
+    /// Lets the morph run to its end, frame by frame as the window's timer would.
+    pub fn finish_morph(&mut self) {
+        for _ in 0..100 {
+            if !self.island.animating() {
+                return;
+            }
+            self.clock.advance(player::FRAME);
+            self.island.tick();
+        }
+        panic!("the morph never ended");
+    }
+
+    /// Opens the Player and waits for it to be fully open.
+    pub fn open_player(&mut self) {
+        self.click_island();
+        self.finish_morph();
+        assert_eq!(self.island.view().morph, 1.0);
+    }
+
+    pub fn player(&self) -> &PlayerView {
+        self.island
+            .view()
+            .player
+            .as_ref()
+            .expect("the Player is shown")
+    }
+
+    /// Plays "Song — Artist" (200 s) with `lrc` as its lyrics, from `position`, Player open.
+    pub fn open_with_lyrics(&mut self, position: Duration, lrc: &str) {
+        self.play_with_lyrics(position, lrc);
+        self.open_player();
+    }
+
+    /// The slot of the lyrics list showing `text`.
+    pub fn slot_of(&self, text: &str) -> usize {
+        let PlayerLyrics::Synced(rows) = &self.player().lyrics else {
+            panic!("no synced rows: {:?}", self.player().lyrics);
+        };
+        rows.iter()
+            .position(|r| r.as_ref().is_some_and(|r| r.text == text))
+            .unwrap_or_else(|| panic!("{text:?} is not on screen: {rows:?}"))
+    }
+}
+
+/// Where a seek bar click at `fraction` of the bar lands.
+pub fn seek_bar_at(fraction: f32) -> (f32, f32) {
+    (
+        player::SEEK_TRACK.x + player::SEEK_TRACK.w * fraction,
+        player::SEEK_HIT.centre().1,
+    )
+}
+
+pub fn hit(at: (f32, f32)) -> Hit {
+    player::hit(at.0, at.1)
 }

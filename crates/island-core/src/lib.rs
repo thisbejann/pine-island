@@ -3,6 +3,7 @@
 mod clock;
 mod lrc;
 mod lyrics;
+pub mod player;
 mod session;
 pub use clock::*;
 pub use lrc::*;
@@ -26,7 +27,10 @@ pub mod palette {
     use super::Rgb;
     pub const PILL: Rgb = Rgb(0x302d47);
     pub const HL_MED: Rgb = Rgb(0x403d52);
+    pub const BASE: Rgb = Rgb(0x191724);
     pub const TEXT: Rgb = Rgb(0xe0def4);
+    pub const SUBTLE: Rgb = Rgb(0x908caa);
+    pub const MUTED: Rgb = Rgb(0x6e6a86);
     pub const ROSE: Rgb = Rgb(0xebbcba);
     pub const LOVE: Rgb = Rgb(0xeb6f92);
     pub const IRIS: Rgb = Rgb(0xc4a7e7);
@@ -66,9 +70,15 @@ pub fn scale(dpi: u32) -> f32 {
 
 /// Where the Island window sits: centred on `monitor`, `island::TOP` from its top edge.
 pub fn island_rect(monitor: Rect, dpi: u32) -> Rect {
+    window_rect(monitor, dpi, (island::WIDTH, island::HEIGHT))
+}
+
+/// Where a window of `size` DIPs sits: centred on `monitor`, `island::TOP` from its top
+/// edge. The Island grows from there into the Player and stays centred.
+pub fn window_rect(monitor: Rect, dpi: u32, size: (f32, f32)) -> Rect {
     let s = scale(dpi);
-    let width = (island::WIDTH * s).round() as i32;
-    let height = (island::HEIGHT * s).round() as i32;
+    let width = (size.0 * s).round() as i32;
+    let height = (size.1 * s).round() as i32;
     Rect {
         x: monitor.x + (monitor.width - width) / 2,
         y: monitor.y + (island::TOP * s).round() as i32,

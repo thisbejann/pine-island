@@ -26,5 +26,5 @@ Without the trim, 18 MB of the software path's 22 MB working set are shared page
 
 ## Consequences
 
-- The ~280 ms Island-to-Player morph is drawn frame by frame in software. At 460 px wide that is a small DIB per frame. Measure it when the Player lands; if it misses the CPU budget, revisit this decision for the morph only.
+- The ~280 ms Island-to-Player morph is drawn frame by frame in software, a frame every ~16 ms from the core's own `Wake`, and only while it runs. Measured when the Player landed (ticket #7, same PC, `tools/measure-island.ps1` and `tools/measure-morph.ps1`): with the Player closed and synced lyrics changing every 3 s, 0.004% CPU (0.009% by cycle count) and a working set under 1 MB (trimmed after every redraw; private commit 7.6 MB). One open or close costs about 28 ms of CPU, 55 ms for a pair, which is ~0.01% of a second on 12 CPUs and zero between morphs. The DIB grows to the Player's size only while the Player is open or moving and is swapped back afterwards; private commit with the Player cycling is 13 MB, flat over 70 open/close pairs. The software path stays, so no revisit is needed.
 - Rendering stays one module behind the window: `scene.rs` draws onto any Direct2D render target, so a later GPU path would only replace `layered.rs`.

@@ -36,6 +36,10 @@ _Avoid_: popover, popup, panel
 The media session that Windows marks as current, whatever app owns it.
 _Avoid_: active player, source
 
+**Plain lyrics**:
+Lyrics with no timing, shown by the **Player** as static scrollable text when no synced lyrics exist. The **Island** never shows them.
+_Avoid_: unsynced lyrics, text lyrics
+
 **Lyric line**:
 The one line of synced lyrics that matches the playback position of the **Current session**.
 _Avoid_: lyric, caption

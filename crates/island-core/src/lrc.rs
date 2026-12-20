@@ -95,6 +95,11 @@ impl Lyrics {
         i.checked_sub(1).map(|i| &self.lines[i])
     }
 
+    /// Index of the line playing at `pos`.
+    pub fn current_index(&self, pos: Duration) -> Option<usize> {
+        self.lines.partition_point(|l| l.at <= pos).checked_sub(1)
+    }
+
     /// When the next line starts: the first stamp after `pos`.
     pub fn next_after(&self, pos: Duration) -> Option<Duration> {
         let i = self.lines.partition_point(|l| l.at <= pos);

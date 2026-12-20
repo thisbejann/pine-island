@@ -111,7 +111,17 @@ impl LrcLib {
         (!lrc.trim().is_empty() && lrc.len() <= self.limits.max_lrc_bytes).then(|| lrc.to_string())
     }
 
-    fn lookup(&self, request: &LookupRequest) -> Result<Option<String>, Failure> {
+    /// Plain lyrics of a record, when it has usable ones.
+    fn plain(&self, record: &Value) -> Option<String> {
+        let text = record.get("plainLyrics")?.as_str()?;
+        (!text.trim().is_empty() && text.len() <= self.limits.max_lrc_bytes)
+            .then(|| text.to_string())
+    }
+
+    /// Synced lyrics if any record has them; failing that, the plain words of the
+    /// closest recording; failing that, nothing.
+    fn lookup(&self, request: &LookupRequest) -> Result<LyricsOutcome, Failure> {
+        let mut plain: Option<String> = None;
         let want = request.key.duration_secs as f64;
         let near = |record: &Value| {
             record
@@ -134,8 +144,9 @@ impl LrcLib {
             if let Some(record) = self.get("/api/get", &query)? {
                 if near(&record).is_some() {
                     if let Some(lrc) = self.synced(&record) {
-                        return Ok(Some(lrc));
+                        return Ok(LyricsOutcome::Found(lrc));
                     }
+                    plain = plain.or_else(|| self.plain(&record));
                 }
             }
         }
@@ -164,10 +175,17 @@ impl LrcLib {
                     da.total_cmp(&db)
                 });
             if let Some((_, lrc)) = best {
-                return Ok(Some(lrc));
+                return Ok(LyricsOutcome::Found(lrc));
+            }
+            if plain.is_none() {
+                plain = records
+                    .iter()
+                    .filter_map(|r| Some((near(r)?, self.plain(r)?)))
+                    .min_by(|a, b| (a.0 - want).abs().total_cmp(&(b.0 - want).abs()))
+                    .map(|(_, text)| text);
             }
         }
-        Ok(None)
+        Ok(plain.map_or(LyricsOutcome::NotFound, LyricsOutcome::Plain))
     }
 }
 
@@ -186,10 +204,6 @@ fn names(title: &str, artist: &str) -> Vec<(String, String)> {
 
 impl LyricsSource for LrcLib {
     fn fetch(&self, request: &LookupRequest) -> LyricsOutcome {
-        match self.lookup(request) {
-            Ok(Some(lrc)) => LyricsOutcome::Found(lrc),
-            Ok(None) => LyricsOutcome::NotFound,
-            Err(Failure::Unreachable) => LyricsOutcome::Failed,
-        }
+        self.lookup(request).unwrap_or(LyricsOutcome::Failed)
     }
 }
