@@ -29,7 +29,7 @@ and prints the restore command. Windhawk reloads the mods live; no restart is ne
 ## Restore the old settings
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File windhawk\apply.ps1 -Restore "%LOCALAPPDATA%\pine-island\windhawk-backup-<timestamp>"
+powershell -ExecutionPolicy Bypass -File windhawk\apply.ps1 -Restore "$env:LOCALAPPDATA\pine-island\windhawk-backup-<timestamp>"
 ```
 
 This deletes each backed-up mod's `Settings` key and re-imports the export, so stale entries of the new
