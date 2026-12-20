@@ -49,6 +49,8 @@ impl Pacer {
     pub fn cancel(&self) {
         unsafe {
             let _ = CancelWaitableTimer(self.timer);
+            // Cancelling leaves a timer that already fired signalled: take that wake-up too.
+            let _ = WaitForSingleObject(self.timer, 0);
         }
     }
 }
@@ -60,6 +62,10 @@ impl Drop for Pacer {
         }
     }
 }
+
+/// How far past a refresh a frame's wake-up aims, so timer jitter never lands it just
+/// before one and draws twice for the same refresh.
+const AFTER_REFRESH: Duration = Duration::from_micros(500);
 
 fn until_next_refresh() -> Option<Duration> {
     unsafe {
@@ -77,8 +83,6 @@ fn until_next_refresh() -> Option<Duration> {
         }
         let since = (now as i128 - info.qpcVBlank as i128).rem_euclid(period);
         let ticks = period - since;
-        Some(Duration::from_nanos(
-            (ticks * 1_000_000_000 / freq as i128) as u64,
-        ))
+        Some(Duration::from_nanos((ticks * 1_000_000_000 / freq as i128) as u64) + AFTER_REFRESH)
     }
 }

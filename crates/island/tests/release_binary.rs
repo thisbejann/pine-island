@@ -722,11 +722,34 @@ fn the_player_grows_and_shrinks_at_the_display_refresh_not_the_timer_tick() {
         .collect();
     gaps.sort_by(f64::total_cmp);
     let median = gaps[gaps.len() / 2];
-    // WM_TIMER's 15.6 ms tick gave ~12 frames per morph, 26 ms apart and as much as 32.
-    // A display refresh is at most 16.7 ms; the margin is for a slow CI machine.
+    // One frame per refresh. WM_TIMER's 15.6 ms tick gave ~12 frames per morph, 26 ms
+    // apart, on any display. The margins are for a slow CI machine.
+    let refresh = refresh_period_ms();
+    let fewest = (0.75 * player::MORPH.as_secs_f64() * 1000.0 / refresh) as usize;
     for m in &morphs {
-        assert!(m.len() >= 15, "{} frames in a 280 ms morph: {m:?}", m.len());
+        assert!(
+            m.len() >= fewest,
+            "{} frames in a 280 ms morph, refresh {refresh:.1} ms: {m:?}",
+            m.len()
+        );
     }
-    assert!(median <= 20.0, "median frame gap {median:.1} ms: {gaps:?}");
+    assert!(
+        median <= refresh * 1.25,
+        "median frame gap {median:.1} ms, refresh {refresh:.1} ms: {gaps:?}"
+    );
     rig.quit();
+}
+
+/// The primary display's refresh period as DWM composes it; 60 Hz if DWM will not say.
+fn refresh_period_ms() -> f64 {
+    use windows::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
+    let mut info = DWM_TIMING_INFO {
+        cbSize: size_of::<DWM_TIMING_INFO>() as u32,
+        ..Default::default()
+    };
+    let rate = unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut info) }
+        .ok()
+        .filter(|_| info.rateRefresh.uiNumerator > 0 && info.rateRefresh.uiDenominator > 0)
+        .map(|_| info.rateRefresh.uiNumerator as f64 / info.rateRefresh.uiDenominator as f64);
+    1000.0 / rate.unwrap_or(60.0)
 }

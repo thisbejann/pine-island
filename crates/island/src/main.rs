@@ -340,6 +340,9 @@ fn main() -> Result<()> {
                 QS_ALLINPUT,
                 MWMO_INPUTAVAILABLE,
             );
+            if woke == WAIT_FAILED {
+                return Err(windows::core::Error::from_thread());
+            }
             if woke == WAIT_OBJECT_0 {
                 let commands = app.island.tick();
                 app.dispatch(commands);
