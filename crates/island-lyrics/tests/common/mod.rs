@@ -244,6 +244,17 @@ impl Drop for TempDir {
 
 // ---------- the rig ----------
 
+/// Notes every finished fetch, so tests can wait for the newest lookup's answer.
+struct Recording<S>(S, Arc<Mutex<Vec<TrackKey>>>);
+
+impl<S: LyricsSource> LyricsSource for Recording<S> {
+    fn fetch(&self, request: &LookupRequest) -> LyricsOutcome {
+        let outcome = self.0.fetch(request);
+        self.1.lock().unwrap().push(request.key.clone());
+        outcome
+    }
+}
+
 pub struct Rig {
     pub island: Island,
     pub clock: Arc<FakeClock>,
@@ -252,7 +263,8 @@ pub struct Rig {
     feed: Feed,
     wakes: Arc<AtomicUsize>,
     pushed: usize,
-    lookups: usize,
+    newest: Option<TrackKey>,
+    finished: Arc<Mutex<Vec<TrackKey>>>,
     worker: Worker,
 }
 
@@ -285,6 +297,8 @@ impl Rig {
             cache,
             Arc::new(move || w.load(Ordering::SeqCst)),
         );
+        let finished = Arc::new(Mutex::new(Vec::new()));
+        let source = Recording(source, finished.clone());
         let wakes = Arc::new(AtomicUsize::new(0));
         let n = wakes.clone();
         let feed = Feed::new(move || {
@@ -299,7 +313,8 @@ impl Rig {
             feed,
             wakes,
             pushed: 0,
-            lookups: 0,
+            newest: None,
+            finished,
         }
     }
 
@@ -369,29 +384,26 @@ impl Rig {
     fn run(&mut self, commands: &[Command]) {
         for c in commands {
             if let Command::Lookup(request) = c {
-                self.lookups += 1;
+                self.newest = Some(request.key.clone());
                 self.worker.lookup(request.clone());
             }
         }
     }
 
-    /// Pumps until every lookup started so far has answered (or `limit` passes), and
-    /// returns how long that took.
+    /// Pumps until the newest lookup has finished (older ones are dropped or ignored)
+    /// or `limit` passes, and returns how long that took.
     pub fn settle(&mut self, limit: Duration) -> Duration {
         let start = Instant::now();
         self.pump();
-        while self.answers() < self.lookups && start.elapsed() < limit {
-            std::thread::sleep(Duration::from_millis(5));
+        if let Some(key) = self.newest.clone() {
+            while !self.finished.lock().unwrap().contains(&key) && start.elapsed() < limit {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // The answer is pushed just after the fetch is noted.
+            std::thread::sleep(Duration::from_millis(30));
         }
         self.pump();
         start.elapsed()
-    }
-
-    /// Lookups answered so far: every wake that was not one of our own pushes.
-    fn answers(&self) -> usize {
-        self.wakes
-            .load(Ordering::SeqCst)
-            .saturating_sub(self.pushed)
     }
 
     pub fn text(&self) -> &str {
@@ -399,6 +411,6 @@ impl Rig {
     }
 
     pub fn lyric(&self) -> bool {
-        self.island.view().lyric
+        self.island.view().synced
     }
 }

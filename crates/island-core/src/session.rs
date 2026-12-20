@@ -121,7 +121,7 @@ pub struct View {
     /// Paused: draw dimmed, with a play icon.
     pub paused: bool,
     /// `text` is a synced Lyric line rather than "title — artist".
-    pub lyric: bool,
+    pub synced: bool,
     pub cover: Option<Cover>,
 }
 
@@ -130,7 +130,7 @@ impl View {
         visible: false,
         text: String::new(),
         paused: false,
-        lyric: false,
+        synced: false,
         cover: None,
     };
 }
@@ -201,7 +201,14 @@ impl Session {
     fn track_key(&self) -> Option<TrackKey> {
         let duration = self.timeline.as_ref()?.duration?;
         let secs = (duration.as_secs_f64().round() as u64).clamp(1, u32::MAX as u64) as u32;
-        let title = clean_title(self.title.as_deref().unwrap_or(""));
+        let raw_title: String = self
+            .title
+            .as_deref()
+            .unwrap_or("")
+            .chars()
+            .take(512)
+            .collect();
+        let title = clean_title(&raw_title);
         if title.is_empty() {
             return None;
         }
@@ -388,7 +395,7 @@ impl Island {
                 let lyric = lyric_line(s, now);
                 View {
                     visible: true,
-                    lyric: lyric.is_some(),
+                    synced: lyric.is_some(),
                     text: lyric.unwrap_or_else(|| line(s.title.as_deref(), s.artist.as_deref())),
                     paused: s.playback == Playback::Paused,
                     cover: s.cover.clone(),

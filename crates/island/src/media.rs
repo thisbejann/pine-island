@@ -237,12 +237,17 @@ fn timeline(
 ) -> Option<(Duration, Option<Duration>, f64)> {
     let t = session.GetTimelineProperties().ok()?;
     let ticks = |span: windows::Foundation::TimeSpan| {
-        Duration::from_nanos(span.Duration.max(0) as u64 * 100)
+        Duration::from_nanos((span.Duration.max(0) as u64).saturating_mul(100))
     };
     let start = t.StartTime().ok().map(ticks).unwrap_or_default();
     let end = t.EndTime().ok().map(ticks).unwrap_or_default();
     let duration = end.checked_sub(start).filter(|d| !d.is_zero());
-    let mut position = t.Position().ok().map(ticks).unwrap_or_default();
+    let mut position = t
+        .Position()
+        .ok()
+        .map(ticks)
+        .unwrap_or_default()
+        .saturating_sub(start);
     let rate = session
         .GetPlaybackInfo()
         .ok()
@@ -251,15 +256,17 @@ fn timeline(
         .filter(|r| r.is_finite() && *r > 0.0)
         .unwrap_or(1.0);
     if state == Playback::Playing {
-        let stamped = t.LastUpdatedTime().ok()?.UniversalTime;
+        // Without a stamp the report is taken as it stands.
+        let stamped = t.LastUpdatedTime().ok().map(|s| s.UniversalTime);
         let now_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_secs_f64();
-        let stamped_unix = stamped as f64 / 1e7 - WINDOWS_TO_UNIX_SECS as f64;
-        if let Ok(age) = Duration::try_from_secs_f64(now_unix - stamped_unix) {
-            if age <= MAX_REPORT_AGE {
-                position += age.mul_f64(rate);
+            .map(|d| d.as_secs_f64());
+        if let (Some(stamped), Ok(now_unix)) = (stamped, now_unix) {
+            let stamped_unix = stamped as f64 / 1e7 - WINDOWS_TO_UNIX_SECS as f64;
+            if let Ok(age) = Duration::try_from_secs_f64(now_unix - stamped_unix) {
+                if age <= MAX_REPORT_AGE {
+                    position += age.mul_f64(rate);
+                }
             }
         }
     }

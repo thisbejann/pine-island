@@ -29,7 +29,7 @@ fn the_line_advances_as_time_passes_and_wakes_at_each_boundary() {
 
     h.clock.advance(secs(10));
     assert_eq!(h.island.tick(), [Command::Redraw, wake(10_500)]);
-    assert_eq!((h.text(), h.island.view().lyric), ("First line", true));
+    assert_eq!((h.text(), h.island.view().synced), ("First line", true));
 
     h.clock.advance(ms(10_500));
     assert_eq!(h.island.tick(), [Command::Redraw, wake(9_500)]);
@@ -42,7 +42,7 @@ fn the_line_advances_as_time_passes_and_wakes_at_each_boundary() {
     // The empty line at 40 s is a break: back to title — artist, and no more wakes.
     h.clock.advance(secs(10));
     assert_eq!(h.island.tick(), [Command::Redraw]);
-    assert_eq!((h.text(), h.island.view().lyric), ("Song — Artist", false));
+    assert_eq!((h.text(), h.island.view().synced), ("Song — Artist", false));
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn a_failed_or_empty_lookup_falls_back_to_title_and_artist() {
         let commands = h.pump();
         assert!(!commands.contains(&Command::Redraw), "{outcome:?}");
         assert_eq!(h.text(), "Song — Artist", "{outcome:?}");
-        assert!(!h.island.view().lyric);
+        assert!(!h.island.view().synced);
         h.clock.advance(secs(60));
         assert_eq!(h.island.tick(), [], "no timer without lyrics");
     }

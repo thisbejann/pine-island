@@ -13,4 +13,4 @@ The Island core is pure: it never touches the network or the disk. When a track 
 
 - The Island only looks up tracks whose length the player reports; a player without a timeline shows title — artist.
 - Players that report their position rarely (Chrome sends it once per play/seek) are fine: the position is extrapolated. A player that drifts from its own report would drift here too until its next report.
-- Measured while synced lyrics played in Chrome (cold cache, so including the TLS fetch): see the pull request for numbers.
+- Measured while synced lyrics played in Chrome (cold cache, so including the TLS fetch): Chrome playing a track with synced lyrics, `tools/measure-island.ps1`, 60 s after a 10 s warm-up, cold cache so the TLS fetch is inside the warm-up: 4.5 MB average working set (11.7 MB peak, during the fetch), 0.009% CPU (0.011% by cycle count). Budget: 15 MB / 0.5%.

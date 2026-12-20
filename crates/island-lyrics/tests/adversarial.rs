@@ -362,3 +362,31 @@ fn the_lookup_thread_cap_answers_the_overflow_instead_of_piling_up() {
     assert!(stub.count() <= 5, "{}", stub.count());
     assert_eq!(rig.text(), "t7 — A");
 }
+
+#[test]
+fn a_track_asked_for_again_after_a_detour_still_gets_its_lyrics() {
+    // A (slow), then B, then A again: A's first, superseded lookup must not end A's wait.
+    let stub = Stub::start(|req| {
+        let name = req.query.get("track_name").cloned().unwrap_or_default();
+        Reply::After(
+            ms(300),
+            Box::new(ok(record(
+                &name,
+                "x",
+                200.0,
+                Some(&format!("[00:10.00]lyrics of {name}\n")),
+            ))),
+        )
+    });
+    let (mut rig, _cache) = rig(&stub);
+    for name in ["A", "B", "A"] {
+        rig.start(name, "x", None, 200.0, ms(0));
+        rig.pump();
+    }
+    rig.settle(secs(5));
+    std::thread::sleep(ms(500));
+    rig.pump();
+    rig.clock.advance(secs(10));
+    rig.tick();
+    assert_eq!(rig.text(), "lyrics of A");
+}

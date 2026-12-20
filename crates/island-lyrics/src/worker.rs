@@ -1,8 +1,8 @@
 //! Runs lookups on their own threads and pushes the answers back into the Feed.
 //!
-//! Only the newest request matters: an older one that has not started is answered
-//! "failed" without touching the network (the Island has moved on and ignores it), and
-//! when every thread is busy the newest request waits for a free one.
+//! Only the newest request matters: an older one that has not started is dropped
+//! without touching the network (the Island has moved on), and when every thread is
+//! busy the newest request waits for a free one.
 
 use island_core::{Event, Feed, LookupRequest, LyricsOutcome, LyricsSource};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -42,14 +42,15 @@ impl Shared {
     /// Runs `request`, then whatever is waiting, on the calling thread.
     fn run(&self, mut number: u64, mut request: LookupRequest) {
         loop {
-            let outcome = if number == self.newest.load(Ordering::SeqCst) {
+            // A superseded request is not answered at all: the newest request is always
+            // answered, and a "failed" for an older one could meet the same track asked
+            // for again (A, B, A) and wrongly end its wait.
+            if number == self.newest.load(Ordering::SeqCst) {
                 // A panicking source must not take the Island down with it.
-                catch_unwind(AssertUnwindSafe(|| self.source.fetch(&request)))
-                    .unwrap_or(LyricsOutcome::Failed)
-            } else {
-                LyricsOutcome::Failed
-            };
-            self.answer(&request, outcome);
+                let outcome = catch_unwind(AssertUnwindSafe(|| self.source.fetch(&request)))
+                    .unwrap_or(LyricsOutcome::Failed);
+                self.answer(&request, outcome);
+            }
             let mut slots = self.slots();
             match slots.waiting.take() {
                 Some((n, r)) => (number, request) = (n, r),
@@ -87,10 +88,7 @@ impl Worker {
         let mut slots = self.shared.slots();
         if slots.running >= MAX_IN_FLIGHT {
             // Every thread is busy: this one waits, and the one it replaces is moot.
-            if let Some((_, old)) = slots.waiting.replace((number, request)) {
-                drop(slots);
-                self.shared.answer(&old, LyricsOutcome::Failed);
-            }
+            slots.waiting = Some((number, request));
             return;
         }
         slots.running += 1;
