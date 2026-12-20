@@ -1,0 +1,59 @@
+{
+  "mod": "windows-11-taskbar-styler",
+  "disabled": false,
+  "settings": {
+    "theme": "",
+    "styleConstants[0]": "",
+    "themeResourceVariables[0]": "",
+    "clickThroughTaskbar": 0,
+    "xamlDiagnosticsHandling": "alert",
+
+    "controlStyles[0].target": "Grid#IconPanel > Border#BackgroundElement, Taskbar.TaskListLabeledButtonPanel > Border#BackgroundElement",
+    "controlStyles[0].styles[0]": "Background:=#302d47",
+    "controlStyles[0].styles[1]": "CornerRadius=6",
+
+    "controlStyles[1].target": "Grid#IconPanel@CommonStates > Rectangle#RunningIndicator, Taskbar.TaskListLabeledButtonPanel@CommonStates > Rectangle#RunningIndicator",
+    "controlStyles[1].styles[0]": "Height=Auto",
+    "controlStyles[1].styles[1]": "RadiusX=5",
+    "controlStyles[1].styles[2]": "RadiusY=5",
+    "controlStyles[1].styles[3]": "StrokeThickness=2",
+    "controlStyles[1].styles[4]": "Stroke@InactivePointerOver=#ebbcba",
+    "controlStyles[1].styles[5]": "Stroke@InactivePressed=#ebbcba",
+    "controlStyles[1].styles[6]": "Stroke@ActiveNormal=#ebbcba",
+    "controlStyles[1].styles[7]": "Stroke@ActivePointerOver=#ebbcba",
+    "controlStyles[1].styles[8]": "Stroke@ActivePressed=#ebbcba",
+    "controlStyles[1].styles[9]": "Fill=Transparent",
+    "controlStyles[1].styles[10]": "Width=44",
+    "controlStyles[1].styles[11]": "VerticalAlignment=Stretch",
+    "controlStyles[1].styles[12]": "Canvas.ZIndex=1",
+
+    "controlStyles[2].target": "TextBlock#LabelControl",
+    "controlStyles[2].styles[0]": "FontFamily=JetBrainsMono NF",
+    "controlStyles[2].styles[1]": "Foreground=#e0def4",
+    "controlStyles[2].styles[2]": "Padding=2,0,8,0",
+
+    "controlStyles[3].target": "Taskbar.ExperienceToggleButton#LaunchListButton[AutomationProperties.AutomationId=StartButton]",
+    "controlStyles[3].styles[0]": "Visibility=Collapsed",
+
+    "controlStyles[4].target": "Taskbar.TaskbarFrame > Grid#RootGrid > Taskbar.TaskbarBackground > Grid > Rectangle#BackgroundFill",
+    "controlStyles[4].styles[0]": "Fill=Transparent",
+
+    "controlStyles[5].target": "Taskbar.TaskbarBackground#HoverFlyoutBackgroundControl > Grid > Rectangle#BackgroundFill",
+    "controlStyles[5].styles[0]": "Fill=#302d47",
+
+    "controlStyles[6].target": "Rectangle#BackgroundStroke",
+    "controlStyles[6].styles[0]": "Fill=Transparent",
+
+    "controlStyles[7].target": "Taskbar.TaskListButtonPanel#ExperienceToggleButtonRootPanel > Grid > Border#BackgroundElement, Taskbar.TaskListButtonPanel#ExperienceToggleButtonRootPanel > Border#BackgroundElement, SearchUx.SearchUI.SearchButtonRootGrid#SearchBoxButtonRootPanel > Grid > Border#BackgroundElement, SearchUx.SearchUI.SearchButtonRootGrid#SearchBoxButtonRootPanel > Border#BackgroundElement",
+    "controlStyles[7].styles[0]": "Background=#302d47",
+
+    "controlStyles[8].target": "Grid#OverflowRootGrid > Border",
+    "controlStyles[8].styles[0]": "Background=#302d47",
+
+    "controlStyles[9].target": "Taskbar.TaskbarExtensionElement > ContentPresenter > SystemTray.SystemTrayFrame",
+    "controlStyles[9].styles[0]": "Visibility=Collapsed",
+
+    "controlStyles[10].target": "StackPanel#SystemTrayFrameGrid, Grid#SystemTrayFrameGrid",
+    "controlStyles[10].styles[0]": "Visibility=Collapsed"
+  }
+}
