@@ -1,2 +1,4 @@
 artifacts/
 .claude/worktrees/
+.env
+*.env

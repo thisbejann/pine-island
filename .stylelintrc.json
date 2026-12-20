@@ -1,0 +1,15 @@
+{
+  "rules": {
+    "block-no-empty": true,
+    "color-no-invalid-hex": true,
+    "declaration-block-no-duplicate-properties": true,
+    "no-duplicate-selectors": true,
+    "no-invalid-double-slash-comments": true,
+    "string-no-newline": true,
+    "unit-no-unknown": true,
+    "function-no-unknown": true,
+    "property-no-unknown": [true, { "ignoreProperties": ["/^-qproperty-/", "gridline-color", "selection-background-color", "selection-color"] }],
+    "selector-pseudo-element-no-unknown": [true, { "ignorePseudoElements": ["groove", "handle", "sub-page", "add-page", "item"] }],
+    "selector-type-no-unknown": [true, { "ignoreTypes": ["/^Q[A-Za-z]+$/", "tooltip"] }]
+  }
+}

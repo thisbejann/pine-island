@@ -1,0 +1,226 @@
+<#
+.SYNOPSIS
+  Installs the Pine Island Bar (YASB config + stylesheet) into the YASB config folder.
+
+.DESCRIPTION
+  1. Backs up the existing config folder to a sibling "<name>.backup-<timestamp>" folder
+     (only when something in it is not already ours; never overwritten, never emptied).
+  2. Writes <ConfigDir>\.env with YASB_WEATHER_API_KEY, taken from the old config (or from an
+     earlier backup). An existing non-empty key in .env is kept. The key is never printed.
+  3. Links <ConfigDir>\config.yaml and styles.css to the files in this repo
+     (symlink; falls back to a hard link when symlinks need elevation).
+
+  Safe to re-run: links that already point at this repo are left alone and no new backup is made.
+
+.PARAMETER ConfigDir
+  YASB config folder. Default: %YASB_CONFIG_HOME%, else %USERPROFILE%\.config\yasb.
+
+.PARAMETER LinkType
+  Auto (symlink, then hard link), Symlink, or HardLink.
+#>
+[CmdletBinding()]
+param(
+  [string]$ConfigDir,
+  [ValidateSet('Auto', 'Symlink', 'HardLink')][string]$LinkType = 'Auto'
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2
+
+$KeyName = 'YASB_WEATHER_API_KEY'
+$Files = @('config.yaml', 'styles.css')
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+if (-not $ConfigDir) {
+  if ($env:YASB_CONFIG_HOME) { $ConfigDir = $env:YASB_CONFIG_HOME }
+  else { $ConfigDir = Join-Path $env:USERPROFILE '.config\yasb' }
+}
+$ConfigDir = [IO.Path]::GetFullPath($ConfigDir).TrimEnd('\')
+$SourceDir = [IO.Path]::GetFullPath($PSScriptRoot)
+
+foreach ($f in $Files) {
+  if (-not (Test-Path -LiteralPath (Join-Path $SourceDir $f) -PathType Leaf)) {
+    throw "Missing $f next to the install script ($SourceDir)."
+  }
+}
+if ($ConfigDir -eq $SourceDir) { throw 'ConfigDir must not be the repo folder itself.' }
+
+function Same-Path([string]$a, [string]$b) {
+  [string]::Equals([IO.Path]::GetFullPath($a).TrimEnd('\'), [IO.Path]::GetFullPath($b).TrimEnd('\'), 'OrdinalIgnoreCase')
+}
+
+# True when $Path already is a link (symlink or hard link) to $Source.
+function Test-LinkedTo([string]$Path, [string]$Source) {
+  if (-not (Test-Path -LiteralPath $Path)) { return $false }
+  $item = Get-Item -LiteralPath $Path -Force
+  if ($item.PSIsContainer) { return $false }
+  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    foreach ($t in @($item.Target)) {
+      if ($t) {
+        $abs = if ([IO.Path]::IsPathRooted($t)) { $t } else { Join-Path (Split-Path $Path) $t }
+        if (Same-Path $abs $Source) { return $true }
+      }
+    }
+    return $false
+  }
+  # Hard link: ask the file system for every name of the same file.
+  $drive = [IO.Path]::GetPathRoot($Path)
+  $names = & fsutil hardlink list $Path 2>$null
+  if ($LASTEXITCODE -ne 0) { return $false }
+  foreach ($n in @($names)) {
+    if ($n -and (Same-Path ($drive.TrimEnd('\') + $n.Trim()) $Source)) { return $true }
+  }
+  return $false
+}
+
+# A literal weather key written in a YASB config, or $null. Never logs the value.
+function Get-ConfigKey([string]$ConfigFile) {
+  if (-not (Test-Path -LiteralPath $ConfigFile -PathType Leaf)) { return $null }
+  $text = [IO.File]::ReadAllText($ConfigFile)
+  $m = [regex]::Match($text, '(?m)^[ \t]*api_key:[ \t]*(?<v>[^\r\n#]*)')
+  if (-not $m.Success) { return $null }
+  $v = $m.Groups['v'].Value.Trim().Trim('"').Trim("'").Trim()
+  if (-not $v -or $v -eq '0' -or $v -eq 'env' -or $v.StartsWith('$env:') -or $v.StartsWith('${')) { return $null }
+  return $v
+}
+
+function Get-EnvKey([string]$EnvFile) {
+  if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) { return $null }
+  foreach ($line in [IO.File]::ReadAllLines($EnvFile)) {
+    $m = [regex]::Match($line, "^\s*$KeyName\s*=\s*(?<v>.*)$")
+    if ($m.Success) {
+      $v = $m.Groups['v'].Value.Trim().Trim('"').Trim("'").Trim()
+      if ($v) { return $v }
+    }
+  }
+  return $null
+}
+
+function New-BackupPath([string]$Dir) {
+  $base = "$Dir.backup-" + (Get-Date -Format 'yyyyMMdd-HHmmss')
+  $p = $base; $i = 2
+  while (Test-Path -LiteralPath $p) { $p = "$base-$i"; $i++ }
+  return $p
+}
+
+function Set-EnvKey([string]$EnvFile, [string]$Value) {
+  $lines = New-Object System.Collections.Generic.List[string]
+  $done = $false
+  if (Test-Path -LiteralPath $EnvFile -PathType Leaf) {
+    foreach ($line in [IO.File]::ReadAllLines($EnvFile)) {
+      if ($line -match "^\s*$KeyName\s*=") {
+        if (-not $done) { $lines.Add("$KeyName=$Value"); $done = $true }
+      } else { $lines.Add($line) }
+    }
+  }
+  if (-not $done) { $lines.Add("$KeyName=$Value") }
+  if (Test-Path -LiteralPath $EnvFile) { (Get-Item -LiteralPath $EnvFile -Force).IsReadOnly = $false }
+  # No BOM: a BOM would hide the first variable name from dotenv.
+  [IO.File]::WriteAllText($EnvFile, (($lines -join "`r`n") + "`r`n"), $Utf8NoBom)
+}
+
+function New-FileLink([string]$Path, [string]$Source, [string]$Mode) {
+  if ($Mode -ne 'HardLink') {
+    try {
+      New-Item -ItemType SymbolicLink -Path $Path -Target $Source | Out-Null
+      return 'symlink'
+    } catch {
+      if ($Mode -eq 'Symlink') { throw "Cannot create a symlink (enable Developer Mode or run elevated): $($_.Exception.Message)" }
+    }
+  }
+  if ([IO.Path]::GetPathRoot($Path) -ne [IO.Path]::GetPathRoot($Source)) {
+    throw "Cannot create a symlink (enable Developer Mode or run elevated), and a hard link needs the repo and the config on the same drive."
+  }
+  New-Item -ItemType HardLink -Path $Path -Target $Source | Out-Null
+  return 'hardlink'
+}
+
+# ---------------------------------------------------------------- plan
+$created = -not (Test-Path -LiteralPath $ConfigDir)
+if ($created) { New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null }
+if (-not (Get-Item -LiteralPath $ConfigDir -Force).PSIsContainer) { throw "$ConfigDir is not a folder." }
+
+$todo = @()
+foreach ($f in $Files) {
+  $dst = Join-Path $ConfigDir $f
+  if (-not (Test-LinkedTo $dst (Join-Path $SourceDir $f))) { $todo += $f }
+}
+$envFile = Join-Path $ConfigDir '.env'
+
+# ---------------------------------------------------------------- key (read before anything is touched)
+$key = Get-EnvKey $envFile
+if (-not $key) {
+  foreach ($f in $todo) {
+    if ($f -eq 'config.yaml') { $key = Get-ConfigKey (Join-Path $ConfigDir 'config.yaml') }
+  }
+}
+if (-not $key) {
+  $parent = Split-Path $ConfigDir
+  $leaf = Split-Path $ConfigDir -Leaf
+  $backups = @(Get-ChildItem -LiteralPath $parent -Directory -Filter "$leaf.backup-*" -Force -ErrorAction SilentlyContinue |
+      Sort-Object LastWriteTime -Descending)
+  foreach ($b in $backups) {
+    $key = Get-ConfigKey (Join-Path $b.FullName 'config.yaml')
+    if ($key) { break }
+  }
+}
+
+# ---------------------------------------------------------------- backup
+$backup = $null
+$hasUserContent = $false
+foreach ($f in $todo) { if (Test-Path -LiteralPath (Join-Path $ConfigDir $f)) { $hasUserContent = $true } }
+if ($hasUserContent) {
+  $backup = New-BackupPath $ConfigDir
+  Copy-Item -LiteralPath $ConfigDir -Destination $backup -Recurse -Force
+  foreach ($f in $todo) {
+    $orig = Join-Path $ConfigDir $f
+    if (Test-Path -LiteralPath $orig) {
+      $copy = Join-Path $backup $f
+      # Copy-Item keeps a symlink as a link; the backup must hold the real bytes.
+      $ci = Get-Item -LiteralPath $copy -Force
+      if ($ci.Attributes -band [IO.FileAttributes]::ReparsePoint) { Remove-Item -LiteralPath $copy -Force }
+      elseif ($ci.IsReadOnly) { $ci.IsReadOnly = $false }
+      [IO.File]::WriteAllBytes($copy, [IO.File]::ReadAllBytes($orig))
+    }
+  }
+  # Verify before touching the original.
+  foreach ($f in $todo) {
+    $orig = Join-Path $ConfigDir $f
+    if (Test-Path -LiteralPath $orig) {
+      $a = [IO.File]::ReadAllBytes($orig); $b2 = [IO.File]::ReadAllBytes((Join-Path $backup $f))
+      if ($a.Length -ne $b2.Length -or [Convert]::ToBase64String($a) -ne [Convert]::ToBase64String($b2)) {
+        throw "Backup of $f does not match the original; nothing was changed."
+      }
+    }
+  }
+  Write-Host "Backed up the old config to $backup"
+}
+
+# ---------------------------------------------------------------- .env
+if ($key) {
+  if ((Get-EnvKey $envFile) -ne $key) { Set-EnvKey $envFile $key; Write-Host "Wrote $KeyName to $envFile" }
+} elseif (-not (Test-Path -LiteralPath $envFile)) {
+  Set-EnvKey $envFile ''
+  Write-Warning "No weather API key found. Put it in $envFile as $KeyName=..."
+} elseif (-not (Get-EnvKey $envFile)) {
+  Write-Warning "No weather API key found. Put it in $envFile as $KeyName=..."
+}
+
+# ---------------------------------------------------------------- links
+$used = @()
+foreach ($f in $Files) {
+  $dst = Join-Path $ConfigDir $f
+  $src = Join-Path $SourceDir $f
+  if ($todo -contains $f) {
+    if (Test-Path -LiteralPath $dst) {
+      (Get-Item -LiteralPath $dst -Force).IsReadOnly = $false
+      Remove-Item -LiteralPath $dst -Force
+    }
+    $used += New-FileLink $dst $src $LinkType
+  }
+}
+if ($todo.Count -eq 0) { Write-Host 'Already installed; nothing to do.' }
+else { Write-Host ("Linked {0} ({1})." -f ($todo -join ', '), (($used | Select-Object -Unique) -join ', ')) }
+if ($used -contains 'hardlink') {
+  Write-Warning 'Hard links break when git replaces a file (checkout, pull). Re-run this script to heal them, or enable Developer Mode for symlinks.'
+}
