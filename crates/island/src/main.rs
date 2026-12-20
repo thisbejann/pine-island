@@ -188,6 +188,8 @@ fn main() -> Result<()> {
             SetTimer(Some(hwnd), REDRAW_TIMER, redraw_ms, None);
         }
 
+        // The adapter's start-up (WinRT, first session read) is the other burst of pages.
+        let mut first_wake = true;
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             match (msg.message, msg.wParam.0) {
@@ -195,6 +197,9 @@ fn main() -> Result<()> {
                     WAKE_PENDING.store(false, Ordering::SeqCst);
                     let commands = app.island.pump(&feed);
                     app.dispatch(commands);
+                    if std::mem::take(&mut first_wake) {
+                        trim_working_set();
+                    }
                 }
                 (WM_TIMER, FULLSCREEN_TIMER) => app.poll_fullscreen(),
                 (WM_TIMER, REDRAW_TIMER) => {
