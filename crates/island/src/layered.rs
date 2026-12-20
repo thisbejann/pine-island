@@ -71,8 +71,10 @@ impl LayeredSurface {
     pub fn draw(&self, view: &View) -> Result<()> {
         unsafe {
             self.target.BeginDraw();
-            self.scene.draw(&self.target, view)?;
+            // EndDraw must pair with BeginDraw even when the scene fails half way.
+            let drawn = self.scene.draw(&self.target, view);
             self.target.EndDraw(None, None)?;
+            drawn?;
             UpdateLayeredWindow(
                 self.hwnd,
                 None,

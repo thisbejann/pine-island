@@ -97,10 +97,13 @@ impl Adapter {
         if self.attached.as_ref().map(|a| a.session.as_raw()) != Some(session.as_raw()) {
             self.attach(&session);
         }
-        let Ok(app) = session.SourceAppUserModelId() else {
-            return;
-        };
-        let id = SessionId(app.to_string());
+        // A session whose owner cannot be named is still the current session.
+        let id = SessionId(
+            session
+                .SourceAppUserModelId()
+                .map(|app| app.to_string())
+                .unwrap_or_default(),
+        );
         self.feed.push(Event::SessionChanged(Some(id.clone())));
         if let Some((title, artist, cover)) = self.properties(&session) {
             self.feed.push(Event::Properties {
@@ -130,12 +133,23 @@ impl Adapter {
             let _ = tx2.lock().map(|t| t.send(()));
             Ok(())
         }));
-        if let (Ok(properties_token), Ok(playback_token)) = (properties, playback) {
-            self.attached = Some(Attached {
-                session: session.clone(),
-                properties_token,
-                playback_token,
-            });
+        match (properties, playback) {
+            (Ok(properties_token), Ok(playback_token)) => {
+                self.attached = Some(Attached {
+                    session: session.clone(),
+                    properties_token,
+                    playback_token,
+                });
+            }
+            // Half-subscribed: undo the half that worked so handlers never pile up.
+            (properties, playback) => {
+                if let Ok(token) = properties {
+                    let _ = session.RemoveMediaPropertiesChanged(token);
+                }
+                if let Ok(token) = playback {
+                    let _ = session.RemovePlaybackInfoChanged(token);
+                }
+            }
         }
         self.cover_key = None;
         self.cover = None;
