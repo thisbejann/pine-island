@@ -71,8 +71,7 @@ impl<S: LyricsSource> Cached<S> {
             LyricsOutcome::NotFound => (Value::Null, Value::Null),
             LyricsOutcome::Failed => return,
         };
-        let entry =
-            json!({ "key": identity(key), "at": (self.now)(), "lrc": lrc, "plain": plain });
+        let entry = json!({ "key": identity(key), "at": (self.now)(), "lrc": lrc, "plain": plain });
         let _ = std::fs::create_dir_all(&self.dir);
         // Write beside, then rename: a crash leaves the old file or none, never half a file.
         static SEQ: AtomicU64 = AtomicU64::new(0);

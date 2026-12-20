@@ -96,13 +96,18 @@ pub enum Event {
     Fullscreen(bool),
     /// A left click on the window, `x` and `y` in DIPs from its top-left corner. On the
     /// Island it opens the Player; on the open Player it hits whatever is there.
-    Click { x: f32, y: f32 },
+    Click {
+        x: f32,
+        y: f32,
+    },
     /// A click somewhere else on the desktop while the Player is open.
     OutsideClick,
     /// Esc, while the Player is open.
     Escape,
     /// The wheel over the Player: `rows` lines down (negative: up).
-    Scroll { rows: i32 },
+    Scroll {
+        rows: i32,
+    },
 }
 
 /// What the window must do after events were applied.
@@ -540,8 +545,8 @@ impl Island {
         if let Some(s) = self.session.as_mut() {
             sync_lookup(s, &mut self.lookups);
         }
-        let shown = matches!(&self.session, Some(s) if s.playback != Playback::Stopped)
-            && !self.fullscreen;
+        let shown =
+            matches!(&self.session, Some(s) if s.playback != Playback::Stopped) && !self.fullscreen;
         if !shown {
             // Nothing to grow: the Player is gone with the Island, with no way back.
             self.open = false;
@@ -695,9 +700,16 @@ fn player_view(s: &Session, now: Duration) -> PlayerView {
             LyricState::Pending(_) => PlayerLyrics::Searching,
             LyricState::Ready(_, lyrics) => PlayerLyrics::Synced(lyric_rows(lyrics, elapsed)),
             LyricState::Plain(_, lines) => {
-                let first = s.plain_scroll.min(lines.len().saturating_sub(player::LYRIC_ROWS));
+                let first = s
+                    .plain_scroll
+                    .min(lines.len().saturating_sub(player::LYRIC_ROWS));
                 PlayerLyrics::Plain {
-                    rows: lines.iter().skip(first).take(player::LYRIC_ROWS).cloned().collect(),
+                    rows: lines
+                        .iter()
+                        .skip(first)
+                        .take(player::LYRIC_ROWS)
+                        .cloned()
+                        .collect(),
                     first,
                     total: lines.len(),
                 }

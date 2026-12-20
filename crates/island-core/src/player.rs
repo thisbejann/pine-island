@@ -114,7 +114,13 @@ pub fn ease(u: f32) -> f32 {
         let s = 1.0 - t;
         3.0 * s * s * t * a + 3.0 * s * t * t * b + t * t * t
     };
-    let u = u.clamp(0.0, 1.0);
+    // The ends are exact: the Island at rest is exactly 420 by 33.
+    if u <= 0.0 {
+        return 0.0;
+    }
+    if u >= 1.0 {
+        return 1.0;
+    }
     let (mut lo, mut hi) = (0.0f32, 1.0f32);
     for _ in 0..24 {
         let mid = (lo + hi) / 2.0;
@@ -128,7 +134,7 @@ pub fn ease(u: f32) -> f32 {
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
+    a * (1.0 - t) + b * t
 }
 
 /// The window's size in DIPs when the morph is `morph` (eased, 0.0 to 1.0) of the way.
@@ -169,7 +175,9 @@ impl PlayerView {
     /// How far along the seek bar is filled, 0.0 to 1.0.
     pub fn progress(&self) -> f32 {
         match self.duration {
-            Some(d) if !d.is_zero() => (self.elapsed.as_secs_f32() / d.as_secs_f32()).clamp(0.0, 1.0),
+            Some(d) if !d.is_zero() => {
+                (self.elapsed.as_secs_f32() / d.as_secs_f32()).clamp(0.0, 1.0)
+            }
             _ => 0.0,
         }
     }

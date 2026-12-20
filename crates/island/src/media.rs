@@ -23,21 +23,48 @@ const MAX_THUMBNAIL_SIDE: u32 = 8192;
 /// Notifications arrive in bursts (properties, then thumbnail, then state): wait for the end.
 const SETTLE: Duration = Duration::from_millis(40);
 
-pub fn start(feed: Feed) {
-    std::thread::spawn(move || {
-        let _ = run(feed);
-    });
+/// What the Player asks of the current session.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Control {
+    Seek(Duration),
+    PlayPause,
+    Next,
+    Previous,
 }
 
-type Wake = Mutex<Sender<()>>;
+enum Msg {
+    /// Something changed: read the session again.
+    Refresh,
+    Control(Control),
+}
 
-fn run(feed: Feed) -> Result<()> {
+/// Sends controls to the adapter's thread, which owns the session.
+#[derive(Clone)]
+pub struct Handle(Sender<Msg>);
+
+impl Handle {
+    pub fn send(&self, control: Control) {
+        let _ = self.0.send(Msg::Control(control));
+    }
+}
+
+pub fn start(feed: Feed) -> Handle {
+    let (tx, rx) = channel::<Msg>();
+    let own = tx.clone();
+    std::thread::spawn(move || {
+        let _ = run(feed, own, rx);
+    });
+    Handle(tx)
+}
+
+type Wake = Mutex<Sender<Msg>>;
+
+fn run(feed: Feed, tx: Sender<Msg>, rx: Receiver<Msg>) -> Result<()> {
     unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
-    let (tx, rx) = channel::<()>();
-    let wake = |tx: &Sender<()>| {
+    let wake = |tx: &Sender<Msg>| {
         let tx: Wake = Mutex::new(tx.clone());
         move || {
-            let _ = tx.lock().map(|t| t.send(()));
+            let _ = tx.lock().map(|t| t.send(Msg::Refresh));
         }
     };
     let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.join()?;
@@ -56,19 +83,29 @@ fn run(feed: Feed) -> Result<()> {
     };
     drop(tx);
     adapter.refresh();
-    while wait(&rx) {
+    while let Some(controls) = wait(&rx) {
+        for control in controls {
+            adapter.control(control);
+        }
         adapter.refresh();
     }
     Ok(())
 }
 
-/// Blocks until something changed, then until it has been quiet for [`SETTLE`].
-fn wait(rx: &Receiver<()>) -> bool {
-    if rx.recv().is_err() {
-        return false;
+/// Blocks until something changed, then until it has been quiet for [`SETTLE`]. The
+/// controls that came in meanwhile, oldest first. `None`: nobody is listening any more.
+fn wait(rx: &Receiver<Msg>) -> Option<Vec<Control>> {
+    let mut controls = Vec::new();
+    let mut take = |msg: Msg| {
+        if let Msg::Control(c) = msg {
+            controls.push(c);
+        }
+    };
+    take(rx.recv().ok()?);
+    while let Ok(msg) = rx.recv_timeout(SETTLE) {
+        take(msg);
     }
-    while rx.recv_timeout(SETTLE).is_ok() {}
-    true
+    Some(controls)
 }
 
 /// What a session says about its current track.
@@ -89,7 +126,7 @@ struct Attached {
 struct Adapter {
     manager: GlobalSystemMediaTransportControlsSessionManager,
     feed: Feed,
-    wake_tx: Sender<()>,
+    wake_tx: Sender<Msg>,
     attached: Option<Attached>,
     /// "title\0artist" of the track `cover` was decoded for.
     cover_key: Option<String>,
@@ -135,6 +172,29 @@ impl Adapter {
         self.feed.push(Event::Playback { session: id, state });
     }
 
+    /// Does what the Player asked, on the session that is current now. A session that is
+    /// gone, or an app that refuses, is a no-op: the next refresh shows what is true.
+    fn control(&self, control: Control) {
+        let Ok(session) = self.manager.GetCurrentSession() else {
+            return;
+        };
+        // The operations run on; their results are what the next refresh reads back.
+        match control {
+            Control::Seek(to) => {
+                let start = session
+                    .GetTimelineProperties()
+                    .and_then(|t| t.StartTime())
+                    .map(|s| s.Duration.max(0))
+                    .unwrap_or(0);
+                let ticks = (to.as_nanos() / 100).min(i64::MAX as u128) as i64;
+                let _ = session.TryChangePlaybackPositionAsync(start.saturating_add(ticks));
+            }
+            Control::PlayPause => drop(session.TryTogglePlayPauseAsync()),
+            Control::Next => drop(session.TrySkipNextAsync()),
+            Control::Previous => drop(session.TrySkipPreviousAsync()),
+        }
+    }
+
     fn attach(&mut self, session: &GlobalSystemMediaTransportControlsSession) {
         self.detach();
         let (tx1, tx2) = (
@@ -142,16 +202,16 @@ impl Adapter {
             Mutex::new(self.wake_tx.clone()),
         );
         let properties = session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
-            let _ = tx1.lock().map(|t| t.send(()));
+            let _ = tx1.lock().map(|t| t.send(Msg::Refresh));
             Ok(())
         }));
         let playback = session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
-            let _ = tx2.lock().map(|t| t.send(()));
+            let _ = tx2.lock().map(|t| t.send(Msg::Refresh));
             Ok(())
         }));
         let tx3 = Mutex::new(self.wake_tx.clone());
         let timeline = session.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
-            let _ = tx3.lock().map(|t| t.send(()));
+            let _ = tx3.lock().map(|t| t.send(Msg::Refresh));
             Ok(())
         }));
         match (properties, playback, timeline) {

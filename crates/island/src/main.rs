@@ -1,19 +1,26 @@
 //! The Island app: draws the Island over the Bar's centre slot while a media session plays.
 //!
-//! `island [--fake-media "Title|Artist[|paused]"] [--redraw-ms N]`
-//! - `--fake-media` replaces Windows' media sessions with one scripted session (tests, screenshots).
+//! `island [--fake-media "Title|Artist[|paused]"] [--fake-duration SECS] [--fake-lyrics SPEC]
+//!  [--fake-log FILE] [--redraw-ms N]`
+//! - `--fake-media` replaces Windows' media sessions with one scripted session (tests, screenshots);
+//!   with it, lyrics come from `--fake-lyrics` (an LRC file, `plain:FILE`, or `none`, the default)
+//!   instead of the network, and `--fake-log` records the controls the Player sent it.
 //! - `--redraw-ms` redraws the view every N ms, a worst case for `tools/measure-island.ps1`.
 #![windows_subsystem = "windows"]
 
+mod fake;
 mod fullscreen;
+mod hooks;
 mod layered;
 mod media;
 mod scene;
 
-use island_core::{island_rect, Command, Event, Feed, Island, Playback, Rect, SessionId};
+use island_core::{island_rect, scale, Command, Event, Feed, Island, LyricsSource, Rect};
 use island_lyrics::{Cached, LrcLib, Worker};
+use media::Control;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use windows::core::{w, Result};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -72,9 +79,27 @@ const FULLSCREEN_TIMER: usize = 2;
 /// One-shot: the next Lyric line starts.
 const LYRIC_TIMER: usize = 3;
 const FULLSCREEN_POLL_MS: u32 = 1000;
+/// Rows the lyrics list scrolls per wheel notch.
+const ROWS_PER_NOTCH: i32 = 2;
 
 /// One wake-up message in flight at most, however many events sources push.
 static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// Where the Player's seek and transport buttons go.
+enum Session {
+    Windows(media::Handle),
+    Fake(Option<fake::FakeSession>),
+}
+
+impl Session {
+    fn send(&mut self, control: Control) {
+        match self {
+            Session::Windows(handle) => handle.send(control),
+            Session::Fake(Some(fake)) => fake.control(control),
+            Session::Fake(None) => {}
+        }
+    }
+}
 
 struct App {
     hwnd: HWND,
@@ -82,6 +107,9 @@ struct App {
     surface: layered::LayeredSurface,
     watching_fullscreen: bool,
     lyrics: Worker,
+    session: Session,
+    /// Pixels per DIP, to turn a click into the core's units.
+    scale: f32,
 }
 
 impl App {
@@ -108,7 +136,17 @@ impl App {
                     let _ = KillTimer(Some(self.hwnd), LYRIC_TIMER);
                 },
                 Command::Lookup(request) => self.lyrics.lookup(request.clone()),
+                Command::Seek(to) => self.session.send(Control::Seek(*to)),
+                Command::PlayPause => self.session.send(Control::PlayPause),
+                Command::Next => self.session.send(Control::Next),
+                Command::Previous => self.session.send(Control::Previous),
             }
+        }
+        // Esc and outside clicks only while the Player is open.
+        match (self.island.player_open(), hooks::installed()) {
+            (true, false) => hooks::install(self.hwnd),
+            (false, true) => hooks::remove(),
+            _ => {}
         }
         // Only look for fullscreen apps while there is something to hide.
         let wanted = self.island.has_session();
@@ -125,9 +163,16 @@ impl App {
                 self.poll_fullscreen();
             }
         }
-        if !commands.is_empty() {
+        // Not between the frames of the morph: trimming makes the next frame fault its pages back.
+        if !commands.is_empty() && !self.island.animating() {
             trim_working_set();
         }
+    }
+
+    /// Feeds the core one event and carries out what it asks.
+    fn event(&mut self, event: Event) {
+        let commands = self.island.handle(event);
+        self.dispatch(commands);
     }
 
     fn poll_fullscreen(&mut self) {
@@ -159,6 +204,11 @@ fn main() -> Result<()> {
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
     let fake_media = flag("--fake-media").cloned();
+    let fake_duration = flag("--fake-duration")
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(Duration::from_secs);
+    let fake_lyrics = flag("--fake-lyrics").cloned();
+    let fake_log = flag("--fake-log").map(std::path::PathBuf::from);
 
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -196,17 +246,30 @@ fn main() -> Result<()> {
                 let _ = PostMessageW(Some(HWND(raw as *mut _)), WM_FEED, WPARAM(0), LPARAM(0));
             }
         });
+        // A scripted session never reaches for the network unless told to.
+        let source: Arc<dyn LyricsSource> = match (&fake_media, &fake_lyrics) {
+            (_, Some(spec)) => Arc::new(fake::FakeLyrics::from_spec(spec)),
+            (Some(_), None) => Arc::new(fake::FakeLyrics::from_spec("none")),
+            (None, None) => Arc::new(lyrics_source()),
+        };
+        let session = match &fake_media {
+            Some(spec) => Session::Fake(fake::FakeSession::start(
+                &feed,
+                spec,
+                fake_duration,
+                fake_log,
+            )),
+            None => Session::Windows(media::start(feed.clone())),
+        };
         let mut app = App {
             hwnd,
             island: Island::new(),
-            surface: layered::LayeredSurface::new(hwnd, rect, dpi)?,
+            surface: layered::LayeredSurface::new(hwnd, monitor, dpi)?,
             watching_fullscreen: false,
-            lyrics: Worker::new(Arc::new(lyrics_source()), feed.clone()),
+            lyrics: Worker::new(source, feed.clone()),
+            session,
+            scale: scale(dpi),
         };
-        match fake_media {
-            Some(spec) => fake_session(&feed, &spec),
-            None => media::start(feed.clone()),
-        }
         trim_working_set();
         if redraw_ms > 0 {
             SetTimer(Some(hwnd), REDRAW_TIMER, redraw_ms, None);
@@ -236,6 +299,24 @@ fn main() -> Result<()> {
                         let _ = app.surface.draw(app.island.view());
                     }
                 }
+                (WM_LBUTTONDOWN, _) if msg.hwnd == hwnd => {
+                    let (x, y) = (
+                        (msg.lParam.0 & 0xffff) as i16 as f32,
+                        ((msg.lParam.0 >> 16) & 0xffff) as i16 as f32,
+                    );
+                    app.event(Event::Click {
+                        x: x / app.scale,
+                        y: y / app.scale,
+                    });
+                }
+                (WM_MOUSEWHEEL, _) if msg.hwnd == hwnd => {
+                    let notches = ((msg.wParam.0 >> 16) as u16 as i16 as i32) / WHEEL_DELTA as i32;
+                    app.event(Event::Scroll {
+                        rows: -notches * ROWS_PER_NOTCH,
+                    });
+                }
+                (hooks::WM_OUTSIDE_CLICK, _) => app.event(Event::OutsideClick),
+                (hooks::WM_ESCAPE, _) => app.event(Event::Escape),
                 _ => {
                     let _ = DispatchMessageW(&msg);
                 }
@@ -243,30 +324,4 @@ fn main() -> Result<()> {
         }
         Ok(())
     }
-}
-
-/// `"Title|Artist"` or `"Title|Artist|paused"`: one scripted session. `"none"`: no session.
-fn fake_session(feed: &Feed, spec: &str) {
-    if spec == "none" {
-        feed.push(Event::SessionChanged(None));
-        return;
-    }
-    let mut parts = spec.split('|');
-    let id = SessionId("fake".into());
-    feed.push(Event::SessionChanged(Some(id.clone())));
-    feed.push(Event::Properties {
-        session: id.clone(),
-        title: parts.next().map(Into::into),
-        artist: parts.next().map(Into::into),
-        album: None,
-        cover: None,
-    });
-    feed.push(Event::Playback {
-        session: id,
-        state: if parts.next() == Some("paused") {
-            Playback::Paused
-        } else {
-            Playback::Playing
-        },
-    });
 }

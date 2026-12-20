@@ -204,7 +204,6 @@ fn names(title: &str, artist: &str) -> Vec<(String, String)> {
 
 impl LyricsSource for LrcLib {
     fn fetch(&self, request: &LookupRequest) -> LyricsOutcome {
-        self.lookup(request)
-            .unwrap_or(LyricsOutcome::Failed)
+        self.lookup(request).unwrap_or(LyricsOutcome::Failed)
     }
 }
