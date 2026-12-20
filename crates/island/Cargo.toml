@@ -1,0 +1,8 @@
+[package]
+name = "island"
+version = "0.1.0"
+edition = "2021"
+description = "The Island app: a plain Win32 binary that draws the Island."
+
+[dependencies]
+island-core = { path = "../island-core" }
