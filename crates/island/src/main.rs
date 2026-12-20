@@ -1,11 +1,10 @@
-//! The Island app. Spike: draws a static Island with either renderer.
+//! The Island app. For now it draws a static Island over the Bar's centre slot.
 //!
-//! `island [--render gpu|soft] [--redraw-ms N]`. `--redraw-ms` redraws a changing
-//! line every N ms to stand in for synced lyrics while measuring.
+//! `island [--redraw-ms N]`: `--redraw-ms` redraws a changing line every N ms,
+//! standing in for synced lyrics when measuring with `tools/measure-island.ps1`.
 #![windows_subsystem = "windows"]
 
-mod render_gpu;
-mod render_soft;
+mod layered;
 mod scene;
 
 use island_core::{island_rect, Rect};
@@ -13,22 +12,9 @@ use windows::core::{w, Result};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-
-enum Renderer {
-    Gpu(render_gpu::GpuRenderer),
-    Soft(render_soft::SoftRenderer),
-}
-
-impl Renderer {
-    fn draw(&self, line: &str) -> Result<()> {
-        match self {
-            Renderer::Gpu(r) => r.draw(line),
-            Renderer::Soft(r) => r.draw(line),
-        }
-    }
-}
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
@@ -44,20 +30,33 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 fn primary_monitor() -> (Rect, u32) {
     unsafe {
         let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
         let _ = GetMonitorInfoW(monitor, &mut info);
         let (mut dpi, mut _y) = (96, 96);
         let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut _y);
         let r = info.rcMonitor;
-        (Rect { x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top }, dpi)
+        (
+            Rect {
+                x: r.left,
+                y: r.top,
+                width: r.right - r.left,
+                height: r.bottom - r.top,
+            },
+            dpi,
+        )
     }
 }
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
-    let gpu = flag("--render").is_some_and(|v| v == "gpu");
-    let redraw_ms: u32 = flag("--redraw-ms").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let redraw_ms: u32 = args
+        .iter()
+        .position(|a| a == "--redraw-ms")
+        .and_then(|i| args.get(i + 1)?.parse().ok())
+        .unwrap_or(0);
 
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -73,9 +72,8 @@ fn main() -> Result<()> {
 
         let (monitor, dpi) = primary_monitor();
         let rect = island_rect(monitor, dpi);
-        let surface = if gpu { WS_EX_NOREDIRECTIONBITMAP } else { WS_EX_LAYERED };
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | surface,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
             class,
             w!("Pine Island"),
             WS_POPUP,
@@ -89,13 +87,12 @@ fn main() -> Result<()> {
             None,
         )?;
 
-        let renderer = if gpu {
-            Renderer::Gpu(render_gpu::GpuRenderer::new(hwnd, rect, dpi)?)
-        } else {
-            Renderer::Soft(render_soft::SoftRenderer::new(hwnd, rect, dpi)?)
-        };
-        renderer.draw(scene::PLACEHOLDER_LINE)?;
+        let surface = layered::LayeredSurface::new(hwnd, rect, dpi)?;
+        surface.draw(scene::PLACEHOLDER_LINE)?;
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        // Start-up (factories, font lookup) touches ~15 MB of pages that drawing never
+        // needs again; drop them now instead of waiting for memory pressure (ADR 0002).
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
         if redraw_ms > 0 {
             SetTimer(Some(hwnd), 1, redraw_ms, None);
         }
@@ -105,7 +102,7 @@ fn main() -> Result<()> {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.message == WM_TIMER {
                 tick += 1;
-                renderer.draw(&format!("{} #{tick}", scene::PLACEHOLDER_LINE))?;
+                surface.draw(&format!("{} #{tick}", scene::PLACEHOLDER_LINE))?;
                 continue;
             }
             DispatchMessageW(&msg);

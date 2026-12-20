@@ -1,4 +1,5 @@
-//! Software path: Direct2D software rasterizer into a DIB, shown with UpdateLayeredWindow.
+//! The Island's surface: Direct2D's software rasterizer draws into a DIB that
+//! UpdateLayeredWindow hands to DWM. No GPU device, so no driver memory (ADR 0002).
 
 use crate::scene::Scene;
 use island_core::Rect;
@@ -10,7 +11,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-pub struct SoftRenderer {
+pub struct LayeredSurface {
     hwnd: HWND,
     rect: Rect,
     dc: HDC,
@@ -18,7 +19,7 @@ pub struct SoftRenderer {
     scene: Scene,
 }
 
-impl SoftRenderer {
+impl LayeredSurface {
     pub fn new(hwnd: HWND, rect: Rect, dpi: u32) -> Result<Self> {
         unsafe {
             let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
@@ -48,8 +49,22 @@ impl SoftRenderer {
             let mut bits = std::ptr::null_mut();
             let bitmap = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
             SelectObject(dc, bitmap.into());
-            target.BindDC(dc, &RECT { left: 0, top: 0, right: rect.width, bottom: rect.height })?;
-            Ok(Self { hwnd, rect, dc, target, scene: Scene::new()? })
+            target.BindDC(
+                dc,
+                &RECT {
+                    left: 0,
+                    top: 0,
+                    right: rect.width,
+                    bottom: rect.height,
+                },
+            )?;
+            Ok(Self {
+                hwnd,
+                rect,
+                dc,
+                target,
+                scene: Scene::new()?,
+            })
         }
     }
 
@@ -61,8 +76,14 @@ impl SoftRenderer {
             UpdateLayeredWindow(
                 self.hwnd,
                 None,
-                Some(&POINT { x: self.rect.x, y: self.rect.y }),
-                Some(&SIZE { cx: self.rect.width, cy: self.rect.height }),
+                Some(&POINT {
+                    x: self.rect.x,
+                    y: self.rect.y,
+                }),
+                Some(&SIZE {
+                    cx: self.rect.width,
+                    cy: self.rect.height,
+                }),
                 Some(self.dc),
                 Some(&POINT::default()),
                 COLORREF(0),

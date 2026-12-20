@@ -12,8 +12,14 @@ param(
     [int]$Seconds = 60
 )
 $ErrorActionPreference = 'Stop'
+Add-Type -Namespace MeasureIsland -Name Native -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool QueryProcessCycleTime(IntPtr h, out ulong cycles);'
+# TotalProcessorTime is charged per clock tick and can miss sub-millisecond draws; cycles do not.
+function Get-Cycles($p) { $c = [uint64]0; [void][MeasureIsland.Native]::QueryProcessCycleTime($p.Handle, [ref]$c); $c }
+$hz = (Get-CimInstance Win32_Processor | Select-Object -First 1).MaxClockSpeed * 1e6
 
-$proc = Start-Process -FilePath (Resolve-Path $Exe) -ArgumentList $IslandArgs -PassThru
+$start = @{ FilePath = (Resolve-Path $Exe); PassThru = $true }
+if ($IslandArgs) { $start.ArgumentList = $IslandArgs }
+$proc = Start-Process @start
 try {
     Start-Sleep -Seconds $WarmupSeconds
     $proc.Refresh()
@@ -24,6 +30,7 @@ try {
     $name = $instance.InstanceName
 
     $cpuStart = $proc.TotalProcessorTime
+    $cyclesStart = Get-Cycles $proc
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $ws = @(); $privateWs = @(); $commit = @()
     for ($i = 0; $i -lt $Seconds; $i++) {
@@ -34,6 +41,7 @@ try {
         $privateWs += (Get-Counter "\Process($name)\Working Set - Private").CounterSamples[0].CookedValue
     }
     $proc.Refresh()
+    $cycleCpu = ((Get-Cycles $proc) - $cyclesStart) / $hz / $clock.Elapsed.TotalSeconds / [Environment]::ProcessorCount * 100
     $cpu = ($proc.TotalProcessorTime - $cpuStart).TotalMilliseconds / $clock.Elapsed.TotalMilliseconds / [Environment]::ProcessorCount * 100
 
     $mb = { param($xs) [math]::Round((($xs | Measure-Object -Average).Average) / 1MB, 2) }
@@ -45,6 +53,7 @@ try {
         PrivateWsMB      = & $mb $privateWs
         PrivateCommitMB  = & $mb $commit
         CpuPercent       = [math]::Round($cpu, 3)
+        CycleCpuPercent  = [math]::Round($cycleCpu, 4)
         Seconds          = $Seconds
         LogicalCpus      = [Environment]::ProcessorCount
     }

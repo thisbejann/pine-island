@@ -20,7 +20,12 @@ fn color(c: Rgb) -> D2D1_COLOR_F {
 
 fn rounded(left: f32, top: f32, w: f32, h: f32, radius: f32) -> D2D1_ROUNDED_RECT {
     D2D1_ROUNDED_RECT {
-        rect: D2D_RECT_F { left, top, right: left + w, bottom: top + h },
+        rect: D2D_RECT_F {
+            left,
+            top,
+            right: left + w,
+            bottom: top + h,
+        },
         radiusX: radius,
         radiusY: radius,
     }
@@ -58,7 +63,10 @@ impl Scene {
                 island::HEIGHT - island::BORDER,
                 island::RADIUS,
             );
-            rt.FillRoundedRectangle(&pill, &rt.CreateSolidColorBrush(&color(palette::PILL), None)?);
+            rt.FillRoundedRectangle(
+                &pill,
+                &rt.CreateSolidColorBrush(&color(palette::PILL), None)?,
+            );
             rt.DrawRoundedRectangle(
                 &pill,
                 &rt.CreateSolidColorBrush(&color(palette::HL_MED), None)?,
@@ -68,14 +76,27 @@ impl Scene {
 
             let top = (island::HEIGHT - island::COVER) / 2.0;
             let stops = [
-                D2D1_GRADIENT_STOP { position: 0.0, color: color(palette::LOVE) },
-                D2D1_GRADIENT_STOP { position: 0.55, color: color(palette::IRIS) },
-                D2D1_GRADIENT_STOP { position: 1.0, color: color(palette::PINE) },
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: color(palette::LOVE),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.55,
+                    color: color(palette::IRIS),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: color(palette::PINE),
+                },
             ];
-            let gradient = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+            let gradient =
+                rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
             let cover_brush = rt.CreateLinearGradientBrush(
                 &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: Vector2 { X: island::COVER_LEFT, Y: top },
+                    startPoint: Vector2 {
+                        X: island::COVER_LEFT,
+                        Y: top,
+                    },
                     endPoint: Vector2 {
                         X: island::COVER_LEFT + island::COVER,
                         Y: top + island::COVER,
@@ -85,7 +106,13 @@ impl Scene {
                 &gradient,
             )?;
             rt.FillRoundedRectangle(
-                &rounded(island::COVER_LEFT, top, island::COVER, island::COVER, island::COVER_RADIUS),
+                &rounded(
+                    island::COVER_LEFT,
+                    top,
+                    island::COVER,
+                    island::COVER,
+                    island::COVER_RADIUS,
+                ),
                 &cover_brush,
             );
 

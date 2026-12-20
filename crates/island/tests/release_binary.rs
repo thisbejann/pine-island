@@ -1,9 +1,61 @@
-//! Integration/regression: the release binary builds on Windows and runs cleanly.
+//! Integration/regression: the release binary shows the Island window where the Bar
+//! expects it, with the styles that keep it out of the way, and quits on WM_CLOSE.
 
-use std::process::Command;
+use island_core::{island, island_rect, scale, Rect};
+use std::io::Read;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+use windows::core::w;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+fn primary_monitor() -> (Rect, u32) {
+    unsafe {
+        let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        assert!(GetMonitorInfoW(monitor, &mut info).as_bool());
+        let (mut dpi, mut _y) = (0, 0);
+        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut _y).unwrap();
+        let r = info.rcMonitor;
+        (
+            Rect {
+                x: r.left,
+                y: r.top,
+                width: r.right - r.left,
+                height: r.bottom - r.top,
+            },
+            dpi,
+        )
+    }
+}
+
+/// Kills island.exe if the test fails before it quits, so it never outlives the run.
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+    }
+}
+
+fn wait_for<T>(what: &str, mut poll: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(v) = poll() {
+            return v;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
 
 #[test]
-fn release_binary_builds_and_exits_cleanly() {
+fn island_window_sits_over_the_bar_and_quits_on_close() {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let build = Command::new(&cargo)
@@ -13,11 +65,81 @@ fn release_binary_builds_and_exits_cleanly() {
         .expect("spawn cargo");
     assert!(build.success(), "release build failed");
 
-    let exe = root.join("target/release/island.exe");
-    let out = Command::new(&exe).output().expect("run island.exe");
-    assert!(out.status.success(), "island exited with {}", out.status);
-    assert!(
-        out.stdout.is_empty() && out.stderr.is_empty(),
-        "binary must be silent"
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let mut island = KillOnDrop(
+        Command::new(root.join("target/release/island.exe"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run island.exe"),
     );
+    let child = &mut island.0;
+
+    let hwnd = wait_for("the Island window", || unsafe {
+        // Another Island app (the user's own) may be running: find the child's window.
+        let mut after = None;
+        loop {
+            let hwnd = FindWindowExW(None, after, w!("PineIsland"), None).ok()?;
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == child.id() && IsWindowVisible(hwnd).as_bool() {
+                return Some(hwnd);
+            }
+            after = Some(hwnd);
+        }
+    });
+
+    unsafe {
+        let ex = WINDOW_EX_STYLE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32);
+        for (flag, name) in [
+            (WS_EX_TOPMOST, "topmost"),
+            (WS_EX_NOACTIVATE, "non-activating"),
+            (WS_EX_TOOLWINDOW, "a tool window (no taskbar button)"),
+            (WS_EX_LAYERED, "layered"),
+        ] {
+            assert!(ex.contains(flag), "Island window must be {name}: {ex:?}");
+        }
+        assert!(
+            !ex.contains(WS_EX_APPWINDOW),
+            "Island window must not force a taskbar button"
+        );
+        let style = WINDOW_STYLE(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32);
+        assert!(
+            style.contains(WS_POPUP),
+            "Island window must be a borderless popup"
+        );
+        assert_ne!(
+            GetForegroundWindow(),
+            hwnd,
+            "Island window must not take focus"
+        );
+
+        let (monitor, dpi) = primary_monitor();
+        let mut r = RECT::default();
+        GetWindowRect(hwnd, &mut r).unwrap();
+        let actual = Rect {
+            x: r.left,
+            y: r.top,
+            width: r.right - r.left,
+            height: r.bottom - r.top,
+        };
+        assert_eq!(actual, island_rect(monitor, dpi));
+        assert_eq!(actual.width, (island::WIDTH * scale(dpi)).round() as i32);
+        let centre = monitor.x * 2 + monitor.width;
+        assert!(
+            (actual.x * 2 + actual.width - centre).abs() <= 1,
+            "Island must be centred: {actual:?}"
+        );
+
+        PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
+    }
+
+    let status = wait_for("island.exe to exit", || child.try_wait().unwrap());
+    assert!(status.success(), "island exited with {status}");
+    let mut out = Vec::new();
+    child.stdout.take().unwrap().read_to_end(&mut out).unwrap();
+    child.stderr.take().unwrap().read_to_end(&mut out).unwrap();
+    assert!(out.is_empty(), "binary must be silent");
 }
