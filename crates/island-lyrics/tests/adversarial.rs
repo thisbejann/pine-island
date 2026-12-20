@@ -233,7 +233,8 @@ fn a_corrupt_or_truncated_cache_file_is_ignored_and_replaced() {
         .find(|p| p.extension().is_some_and(|e| e == "json"))
         .expect("a cache file was written");
     let good = std::fs::read(&file).unwrap();
-    let before = stub.count();
+    // Requests one lookup makes.
+    let lookup = stub.count();
     let corruptions: Vec<Vec<u8>> = vec![
         good[..good.len() / 2].to_vec(),
         Vec::new(),
@@ -249,7 +250,11 @@ fn a_corrupt_or_truncated_cache_file_is_ignored_and_replaced() {
         let mut rig = Rig::new(&stub.url, cache.0.clone());
         rig.start("Song", "Artist", None, 200.0, ms(0));
         rig.settle(secs(5));
-        assert_eq!(stub.count(), before + n + 1, "corruption {n} was refetched");
+        assert_eq!(
+            stub.count(),
+            lookup * (n + 2),
+            "corruption {n} was refetched"
+        );
         rig.clock.advance(secs(10));
         rig.tick();
         assert_eq!(rig.text(), "First line", "corruption {n}");
@@ -277,11 +282,11 @@ fn a_cache_entry_for_another_track_with_the_same_file_name_is_not_trusted() {
         .unwrap()
         .replace("Song\\nArtist", "Other\\nArtist");
     std::fs::write(&file, text).unwrap();
-    let before = stub.count();
+    let lookup = stub.count();
     let mut rig = Rig::new(&stub.url, cache.0.clone());
     rig.start("Song", "Artist", None, 200.0, ms(0));
     rig.settle(secs(5));
-    assert_eq!(stub.count(), before + 1);
+    assert_eq!(stub.count(), 2 * lookup, "looked up again");
 }
 
 #[test]

@@ -28,11 +28,14 @@
 .power-menu-widget .label {
   color: #ebbcba;
   font-weight: bold;
-  padding: 0 12px;
+  padding: 0 12px 0 6px;
 }
-.power-menu-widget .label .dot {
+/* YASB turns <span class='dot'> into its own QLabel whose class is "dot": a sibling of
+   .label, not a child (the old ".label .dot" rule never matched, so the dot stayed white). */
+.power-menu-widget .dot {
   color: #ebbcba;
   font-size: 8px;
+  padding: 0 0 0 12px;
 }
 
 /* ---------- tray: one ... pill, icons in a grid popup ---------- */
@@ -95,14 +98,34 @@
 .volume-widget .icon.muted {
   color: #eb6f92;
 }
+/* Hidden by default: with no data (quota, offline) every part is the text "N/A" and
+   carries the class N/A. Only a part with a real weather class is shown. */
 .weather-widget .label,
 .weather-widget .icon {
   color: #f6c177;
-  padding: 0 6px;
+  font-size: 14px;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  max-width: 0;
 }
-.weather-widget .icon {
-  font-size: 15px;
-  padding-right: 2px;
+.weather-widget .icon.sunnyDay,
+.weather-widget .icon.clearNight,
+.weather-widget .icon.cloudyDay,
+.weather-widget .icon.cloudyNight,
+.weather-widget .icon.rainyDay,
+.weather-widget .icon.rainyNight,
+.weather-widget .icon.snowyDay,
+.weather-widget .icon.snowyNight,
+.weather-widget .icon.blizzardDay,
+.weather-widget .icon.blizzardNight,
+.weather-widget .icon.foggyDay,
+.weather-widget .icon.foggyNight,
+.weather-widget .icon.thunderstormDay,
+.weather-widget .icon.thunderstormNight,
+.weather-widget .icon.default {
+  padding: 0 3px;
+  max-width: 400px;
 }
 .notification-widget .icon,
 .notification-widget .label {
@@ -111,7 +134,7 @@
 }
 .notification-widget .icon.new-notification,
 .notification-widget .label.new-notification {
-  color: #eb6f92;
+  color: #ebbcba;
 }
 
 /* ---------- clock ---------- */
@@ -222,6 +245,8 @@
   color: #e0def4;
 }
 
+/* Notifications popup. Every layer is an opaque base colour so nothing behind it (the Island's
+   Player, windows) shows through; rows are pill-coloured cards on that base. */
 .notification-menu {
   background-color: #191724;
   border: 1px solid #403d52;
@@ -231,20 +256,140 @@
   min-height: 420px;
   max-height: 420px;
 }
+.notification-menu .header {
+  background-color: #191724;
+  padding: 12px 12px 8px 16px;
+}
 .notification-menu .header .title {
   color: #ebbcba;
+  font-size: 14px;
   font-weight: bold;
 }
+.notification-menu .header .dnd,
+.notification-menu .header .clear-all {
+  background-color: #302d47;
+  color: #908caa;
+  font-size: 12px;
+  padding: 4px 10px;
+  margin-left: 6px;
+  border-radius: 6px;
+}
+.notification-menu .header .dnd.active {
+  color: #ebbcba;
+}
+.notification-menu .header .dnd:hover,
+.notification-menu .header .clear-all:hover {
+  background-color: #3a3655;
+  color: #e0def4;
+}
+.notification-menu .contents {
+  background-color: #191724;
+}
+.notification-menu .contents .section {
+  background-color: #191724;
+  margin: 0 12px 10px 12px;
+}
+.notification-menu .contents .section-header {
+  background-color: #191724;
+  padding: 4px 4px 6px 4px;
+}
+.notification-menu .contents .section-header .icon {
+  margin-right: 8px;
+}
+.notification-menu .contents .section-header .name {
+  color: #908caa;
+  font-size: 12px;
+}
+.notification-menu .contents .section-header .clear-app,
+.notification-menu .contents .item .dismiss {
+  color: #908caa;
+  font-size: 10px;
+  padding: 4px;
+  border-radius: 4px;
+}
+.notification-menu .contents .section-header .clear-app:hover,
+.notification-menu .contents .item .dismiss:hover {
+  background-color: #403d52;
+  color: #eb6f92;
+}
 .notification-menu .contents .item {
-  background-color: #26233a;
+  background-color: #302d47;
+  border: 1px solid #403d52;
   border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 4px;
+}
+.notification-menu .contents .item:hover {
+  background-color: #3a3655;
+}
+.notification-menu .contents .item .hero {
+  margin-bottom: 10px;
+}
+.notification-menu .contents .item .avatar {
+  margin-right: 12px;
 }
 .notification-menu .contents .item .title {
   color: #e0def4;
+  font-size: 13px;
+  font-weight: bold;
 }
-.notification-menu .contents .item .body,
 .notification-menu .contents .item .time {
+  color: #6e6a86;
+  font-size: 11px;
+  margin-left: 8px;
+}
+.notification-menu .contents .item .dismiss {
+  margin-left: 8px;
+}
+.notification-menu .contents .item .body {
   color: #908caa;
+  font-size: 12px;
+  margin-top: 2px;
+  max-height: 34px;
+}
+.notification-menu .contents .item .attribution {
+  color: #6e6a86;
+  font-size: 11px;
+  margin-top: 2px;
+}
+.notification-menu .contents .item .image {
+  margin-top: 10px;
+}
+.notification-menu .contents .more {
+  color: #ebbcba;
+  font-size: 12px;
+  padding: 4px 4px 0 4px;
+}
+.notification-menu .contents .more:hover {
+  color: #e0def4;
+}
+.notification-menu .contents .empty {
+  padding: 48px 0;
+}
+.notification-menu .contents .empty .icon {
+  color: #6e6a86;
+  font-size: 40px;
+}
+.notification-menu .contents .empty .text {
+  color: #908caa;
+  margin-top: 12px;
+}
+.notification-menu .contents .empty .link {
+  color: #ebbcba;
+  font-size: 12px;
+  margin-top: 8px;
+}
+.notification-menu .footer {
+  background-color: #191724;
+  border-top: 1px solid #403d52;
+  padding: 10px 16px;
+}
+.notification-menu .footer .label {
+  color: #ebbcba;
+  font-size: 12px;
+}
+.notification-menu .footer .label:hover {
+  color: #e0def4;
 }
 
 .clock-popup.calendar {
