@@ -148,25 +148,29 @@ fn lyric_text(raw: &str) -> String {
     crate::clean_text(&plain, MAX_LINE_CHARS)
 }
 
-const NOISE_WORDS: &[&str] = &[
-    "official", "video", "audio", "music", "lyric", "lyrics", "lyrical", "visualizer",
-    "visualiser", "hd", "hq", "4k", "8k", "1080p", "720p", "mv", "m/v", "clip", "song", "with",
-    "w/", "only", "explicit", "full", "videoclip",
+/// Words that mark a segment as noise by themselves.
+const ANCHOR_WORDS: &[&str] = &[
+    "official", "video", "audio", "lyric", "lyrics", "lyrical", "visualizer", "visualiser", "hd",
+    "hq", "4k", "8k", "1080p", "720p", "mv", "m/v", "videoclip",
 ];
+/// Words that are noise only beside an anchor: "Only" alone is a song title.
+const FILLER_WORDS: &[&str] = &["music", "clip", "song", "with", "w/", "only", "explicit", "full"];
 
+/// True when every word is noise and at least one is an anchor.
 fn is_noise(text: &str) -> bool {
-    let mut any = false;
+    let mut anchored = false;
     for word in text
         .split(|c: char| !(c.is_alphanumeric() || c == '/'))
         .filter(|w| !w.is_empty())
     {
-        any = true;
         let w = word.to_lowercase();
-        if !NOISE_WORDS.contains(&w.as_str()) {
+        if ANCHOR_WORDS.contains(&w.as_str()) {
+            anchored = true;
+        } else if !FILLER_WORDS.contains(&w.as_str()) {
             return false;
         }
     }
-    any
+    anchored
 }
 
 fn closer(open: char) -> Option<char> {
