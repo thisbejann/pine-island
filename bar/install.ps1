@@ -249,15 +249,16 @@ foreach ($f in $Files) {
       if (Test-Entry $aside) { [IO.File]::SetAttributes($aside, [IO.FileAttributes]::Normal); [IO.File]::Delete($aside) }
       [IO.File]::Move($dst, $aside)
     }
-    try { $used += New-FileLink $dst $src $LinkType }
-    catch {
-      if ($aside) {
+    # finally, not catch: it also runs on Ctrl+C.
+    $linked = $false
+    try { $used += New-FileLink $dst $src $LinkType; $linked = $true }
+    finally {
+      if ($aside -and $linked) { [IO.File]::Delete($aside) }
+      elseif ($aside) {
         if (Test-Entry $dst) { [IO.File]::Delete($dst) }
         [IO.File]::Move($aside, $dst)
       }
-      throw
     }
-    if ($aside) { [IO.File]::Delete($aside) }
   }
 }
 if ($todo.Count -eq 0) { Write-Host 'Already installed; nothing to do.' }
