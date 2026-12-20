@@ -46,6 +46,12 @@ function Run-Install([string]$cfg, [string]$mode = 'Auto', [string]$cwd = $Root,
 function Backups([string]$cfg) {
   @(Get-ChildItem -LiteralPath (Split-Path $cfg) -Directory -Filter ((Split-Path $cfg -Leaf) + '.backup-*') -ErrorAction SilentlyContinue)
 }
+# A throw-away copy of the bar folder under $Root, so hard links stay on one drive (CI keeps the repo on D:, temp on C:).
+function New-RepoCopy([string]$name) {
+  $d = Join-Path (New-Case $name) 'repo\bar'; New-Item -ItemType Directory -Path $d -Force | Out-Null
+  Copy-Item "$Repo\bar\install.ps1", "$Repo\bar\config.yaml", "$Repo\bar\styles.css" $d
+  $d
+}
 function Read([string]$p) { [IO.File]::ReadAllText($p) }
 function Is-Linked([string]$p, [string]$src) {
   $i = Get-Item -LiteralPath $p -Force
@@ -235,22 +241,35 @@ Test 'the install is interrupted-safe: a mismatching repo file stops before chan
 }
 
 Test 'hard-link fallback is idempotent' {
-  $c = Join-Path (New-Case 'hard') 'yasb'; Seed-Config $c
-  Run-Install $c 'HardLink' | Out-Null
-  Ok (Is-Linked "$c\config.yaml" $SrcCfg) 'hard-linked'
-  Run-Install $c 'HardLink' | Out-Null; Run-Install $c 'HardLink' | Out-Null
+  $rc = New-RepoCopy 'hard'; $inst = Join-Path $rc 'install.ps1'
+  $c = Join-Path (Split-Path (Split-Path $rc)) 'yasb'; Seed-Config $c
+  Run-Install $c 'HardLink' $Root $inst | Out-Null
+  Ok (Is-Linked "$c\config.yaml" (Join-Path $rc 'config.yaml')) 'hard-linked'
+  Run-Install $c 'HardLink' $Root $inst | Out-Null; Run-Install $c 'HardLink' $Root $inst | Out-Null
   Ok ((Backups $c).Count -eq 1) 'one backup after three runs'
-  Ok ((Run-Install $c 'HardLink').Out -match 'Already installed') 'recognised as installed'
+  Ok ((Run-Install $c 'HardLink' $Root $inst).Out -match 'Already installed') 'recognised as installed'
 }
 
+Test 'a link that cannot be made leaves the old config in place' {
+  # Hard links cannot cross drives; when the temp folder and the repo are on different drives this is a real failure.
+  $other = [IO.Path]::GetPathRoot($Root) -ne [IO.Path]::GetPathRoot($Repo)
+  if (-not $other) { Write-Host '  skip (repo and temp share a drive)'; return }
+  $c = Join-Path (New-Case 'xdrive') 'yasb'; Seed-Config $c
+  $r = Run-Install $c 'HardLink'
+  Ok ($r.Code -ne 0) 'fails loudly'
+  Ok ((Read "$c\config.yaml") -match 'old-config' -and (Read "$c\styles.css") -match 'old-config') 'old config and stylesheet still in place'
+  Ok ((Backups $c).Count -eq 1) 'and backed up'
+  Ok (-not (Test-Path "$c\config.yaml.pine-old")) 'no leftovers'
+}
 Test 'a hard link broken by git or an editor is healed without a pointless backup' {
-  $c = Join-Path (New-Case 'broken') 'yasb'; Seed-Config $c
-  Run-Install $c 'HardLink' | Out-Null
+  $rc = New-RepoCopy 'broken'; $inst = Join-Path $rc 'install.ps1'
+  $c = Join-Path (Split-Path (Split-Path $rc)) 'yasb'; Seed-Config $c
+  Run-Install $c 'HardLink' $Root $inst | Out-Null
   # Replace the linked file with an identical independent copy, as a git checkout would.
   $bytes = [IO.File]::ReadAllBytes("$c\config.yaml"); Remove-Item "$c\config.yaml" -Force; [IO.File]::WriteAllBytes("$c\config.yaml", $bytes)
-  Ok (-not (Is-Linked "$c\config.yaml" $SrcCfg)) 'link is broken'
-  $r = Run-Install $c 'HardLink'
-  Ok ($r.Code -eq 0 -and (Is-Linked "$c\config.yaml" $SrcCfg)) 'link restored'
+  Ok (-not (Is-Linked "$c\config.yaml" (Join-Path $rc 'config.yaml'))) 'link is broken'
+  $r = Run-Install $c 'HardLink' $Root $inst
+  Ok ($r.Code -eq 0 -and (Is-Linked "$c\config.yaml" (Join-Path $rc 'config.yaml'))) 'link restored'
   Ok ((Backups $c).Count -eq 1) 'no extra backup of an identical copy'
 }
 

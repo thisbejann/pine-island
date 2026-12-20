@@ -220,11 +220,20 @@ foreach ($f in $Files) {
   $dst = Join-Path $ConfigDir $f
   $src = Join-Path $SourceDir $f
   if ($todo -contains $f) {
+    # Move the old file aside, link, and put the old file back if linking fails: never leave the folder without a config.
+    $aside = $null
     if (Test-Path -LiteralPath $dst) {
       (Get-Item -LiteralPath $dst -Force).IsReadOnly = $false
-      Remove-Item -LiteralPath $dst -Force
+      $aside = "$dst.pine-old"
+      if (Test-Path -LiteralPath $aside) { Remove-Item -LiteralPath $aside -Force }
+      Move-Item -LiteralPath $dst -Destination $aside -Force
     }
-    $used += New-FileLink $dst $src $LinkType
+    try { $used += New-FileLink $dst $src $LinkType }
+    catch {
+      if ($aside) { Move-Item -LiteralPath $aside -Destination $dst -Force }
+      throw
+    }
+    if ($aside) { Remove-Item -LiteralPath $aside -Force }
   }
 }
 if ($todo.Count -eq 0) { Write-Host 'Already installed; nothing to do.' }
