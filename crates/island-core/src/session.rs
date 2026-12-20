@@ -4,12 +4,13 @@
 //! [`Island::pump`] drains it and says what the window must do next. This is the
 //! project's single test seam: tests push the same events a real source would.
 
-use crate::player::{self, Hit, LyricRow, PlayerLyrics, PlayerView, RowState};
+use crate::player::{self, Hit, LyricRow, LyricStyle, PlayerLyrics, PlayerView, RowState};
 use crate::{
     clean_artist, clean_title, Clock, LookupRequest, Lyrics, LyricsOutcome, SystemClock, TrackKey,
     MAX_LRC_BYTES,
 };
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -298,6 +299,8 @@ pub struct Island {
     morph_at: Duration,
     /// Which track the last frame showed: a click aimed at it must not land on the next.
     shown: Option<String>,
+    /// How the window's font wraps lyric lines.
+    measure: Rc<dyn player::Measure>,
 }
 
 impl Default for Island {
@@ -327,7 +330,14 @@ impl Island {
             morph_from: 0.0,
             morph_at: Duration::ZERO,
             shown: None,
+            measure: Rc::new(player::SingleLine),
         }
+    }
+
+    /// An Island whose Player wraps lyric lines the way `measure` says.
+    pub fn with_measure(mut self, measure: Rc<dyn player::Measure>) -> Self {
+        self.measure = measure;
+        self
     }
 
     pub fn view(&self) -> &View {
@@ -537,7 +547,7 @@ impl Island {
                     let pos = s.position(now).unwrap_or_default();
                     match &s.lyrics {
                         LyricState::Plain(_, lines) => {
-                            let max = lines.len().saturating_sub(player::LYRIC_ROWS) as i64;
+                            let max = plain_max_first(lines, &*self.measure) as i64;
                             s.plain_scroll =
                                 (s.plain_scroll as i64 + rows as i64).clamp(0, max) as usize;
                         }
@@ -578,7 +588,8 @@ impl Island {
             return;
         }
         let duration = s.timeline.as_ref().and_then(|t| t.duration);
-        let command = match player::hit(x, y) {
+        let lyrics = self.view.player.as_ref().map(|p| &p.lyrics);
+        let command = match lyrics.map_or_else(|| player::hit(x, y), |l| player::hit_in(x, y, l)) {
             Hit::SeekBar(f) => duration.map(|d| seek(s, d.mul_f32(f), now)),
             // The row the user saw: the song may have moved on since the frame was drawn.
             Hit::Lyric(slot) => match self.view.player.as_ref().map(|p| &p.lyrics) {
@@ -625,7 +636,7 @@ impl Island {
                     paused: s.playback == Playback::Paused,
                     cover: s.cover.clone(),
                     morph: player::ease(linear),
-                    player: (linear > 0.0).then(|| player_view(s, now)),
+                    player: (linear > 0.0).then(|| player_view(s, now, &*self.measure)),
                 }
             }
             _ => View::HIDDEN,
@@ -724,6 +735,7 @@ fn lyric_rows(
     lyrics: &Lyrics,
     pos: Duration,
     browse: (i64, Option<usize>),
+    measure: &dyn player::Measure,
 ) -> Vec<Option<LyricRow>> {
     let lines = lyrics.lines();
     let current = lyrics.current_index(pos);
@@ -732,18 +744,25 @@ fn lyric_rows(
         .map(|slot| {
             let i = usize::try_from(centre - player::CURRENT_ROW as isize + slot as isize).ok()?;
             let line = lines.get(i)?;
+            let text = if line.text.is_empty() {
+                "♪".into()
+            } else {
+                line.text.clone()
+            };
+            let state = match current {
+                Some(c) if i == c => RowState::Current,
+                Some(c) if i < c => RowState::Past,
+                _ => RowState::Next,
+            };
+            let style = match state {
+                RowState::Current => LyricStyle::Current,
+                _ => LyricStyle::Other,
+            };
             Some(LyricRow {
-                text: if line.text.is_empty() {
-                    "♪".into()
-                } else {
-                    line.text.clone()
-                },
+                lines: measure.lines(&text, style).clamp(1, player::MAX_LINES),
+                text,
                 at: line.at,
-                state: match current {
-                    Some(c) if i == c => RowState::Current,
-                    Some(c) if i < c => RowState::Past,
-                    _ => RowState::Next,
-                },
+                state,
             })
         })
         .collect()
@@ -758,7 +777,25 @@ fn browse_offset(browse: (i64, Option<usize>), current: Option<usize>) -> i64 {
     }
 }
 
-fn player_view(s: &Session, now: Duration) -> PlayerView {
+/// How many lines (1 or 2) a line of plain lyrics takes.
+fn plain_lines_of(line: &str, measure: &dyn player::Measure) -> usize {
+    measure
+        .lines(line, LyricStyle::Plain)
+        .clamp(1, player::MAX_LINES)
+}
+
+/// The furthest the plain lyrics scroll: the first line from which the rest fit whole.
+fn plain_max_first(lines: &[String], measure: &dyn player::Measure) -> usize {
+    player::plain_last_first(
+        lines.len(),
+        lines
+            .iter()
+            .rev()
+            .map(|l| player::row_height(plain_lines_of(l, measure))),
+    )
+}
+
+fn player_view(s: &Session, now: Duration, measure: &dyn player::Measure) -> PlayerView {
     let field = |t: &Option<String>| clean_text(t.as_deref().unwrap_or(""), MAX_FIELD_CHARS);
     let elapsed = s.position(now).unwrap_or_default();
     PlayerView {
@@ -773,20 +810,24 @@ fn player_view(s: &Session, now: Duration) -> PlayerView {
             LyricState::Idle | LyricState::Missing(_) => PlayerLyrics::None,
             LyricState::Pending(_) => PlayerLyrics::Searching,
             LyricState::Ready(_, lyrics) => {
-                PlayerLyrics::Synced(lyric_rows(lyrics, elapsed, s.browse))
+                PlayerLyrics::Synced(lyric_rows(lyrics, elapsed, s.browse, measure))
             }
             LyricState::Plain(_, lines) => {
-                let first = s
-                    .plain_scroll
-                    .min(lines.len().saturating_sub(player::LYRIC_ROWS));
+                let last_first = plain_max_first(lines, measure);
+                let first = s.plain_scroll.min(last_first);
+                // As many whole lines as fit, measured one at a time from `first`.
+                let counts: Vec<usize> = lines
+                    .iter()
+                    .skip(first)
+                    .take(player::LYRIC_ROWS)
+                    .map(|l| plain_lines_of(l, measure))
+                    .collect();
+                let shown = player::plain_fit(counts.iter().map(|&n| player::row_height(n)));
                 PlayerLyrics::Plain {
-                    rows: lines
-                        .iter()
-                        .skip(first)
-                        .take(player::LYRIC_ROWS)
-                        .cloned()
-                        .collect(),
+                    rows: lines.iter().skip(first).take(shown).cloned().collect(),
+                    lines: counts[..shown].to_vec(),
                     first,
+                    last_first,
                     total: lines.len(),
                 }
             }

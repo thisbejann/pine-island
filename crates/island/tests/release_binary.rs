@@ -437,6 +437,10 @@ struct Rig {
 
 impl Rig {
     fn start(test: &str) -> Rig {
+        Rig::start_with(test, SONG_LRC)
+    }
+
+    fn start_with(test: &str, song: &str) -> Rig {
         let dir = std::env::temp_dir().join(format!("pine-island-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -445,7 +449,7 @@ impl Rig {
             dir.join("log.txt"),
             dir.join("frames.txt"),
         );
-        std::fs::write(&lrc, SONG_LRC).unwrap();
+        std::fs::write(&lrc, song).unwrap();
         let island = launch(&[
             "--fake-media",
             "Teardrop|Massive Attack",
@@ -617,6 +621,31 @@ fn the_seek_bar_lyric_lines_and_controls_reach_the_session() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(rig.log().len(), 6);
     assert!(rig.is_player_sized());
+    rig.quit();
+}
+
+/// A line far too long for the Player's width in any font, between two short ones.
+const LONG_LRC: &str = "[00:00.00]Short opening line\n[01:00.00]Hey now, call it a split, because you know that I do not know how to say it better than this\n[02:00.00]Short closing line\n";
+
+#[test]
+fn a_long_lyric_line_wraps_and_a_click_on_its_second_line_seeks_to_it() {
+    let _desktop = desktop();
+    let rig = Rig::start_with("wrapped", LONG_LRC);
+    let _other = OtherApp::open(100, 400);
+    rig.open();
+
+    // At the start the short opening line is current, in the middle of the list, and the
+    // long one is the row below it: two lines tall, so it ends 16 DIPs lower than a single
+    // row would. The list's slots are 5 x 30 DIPs from LYRICS_TOP; the middle row is 30.
+    let below_middle = player::lyric_row(player::CURRENT_ROW + 1);
+    let second_line = (below_middle.x + 60.0, below_middle.y + 40.0);
+    assert!(
+        !below_middle.contains(second_line.0, second_line.1),
+        "the point is below a single-line row, where the next line used to be"
+    );
+    click_in(rig.hwnd, second_line);
+    rig.expect_log("the seek to the wrapped line", 1);
+    assert_eq!(rig.log()[0], "seek 60.000", "{:?}", rig.log());
     rig.quit();
 }
 

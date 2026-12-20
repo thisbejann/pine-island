@@ -221,7 +221,10 @@ fn plain_only_lyrics_are_static_scrollable_text() {
         "plain lyrics never take the Island's line"
     );
     h.open_player();
-    let PlayerLyrics::Plain { rows, first, total } = &h.player().lyrics else {
+    let PlayerLyrics::Plain {
+        rows, first, total, ..
+    } = &h.player().lyrics
+    else {
         panic!("{:?}", h.player().lyrics)
     };
     assert_eq!((rows.len(), *first, *total), (player::LYRIC_ROWS, 0, 12));

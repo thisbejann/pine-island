@@ -29,7 +29,12 @@ pub struct LayeredSurface {
 }
 
 impl LayeredSurface {
-    pub fn new(hwnd: HWND, monitor: Rect, dpi: u32) -> Result<Self> {
+    pub fn new(
+        hwnd: HWND,
+        monitor: Rect,
+        dpi: u32,
+        wrapper: std::rc::Rc<crate::text::Wrapper>,
+    ) -> Result<Self> {
         unsafe {
             let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let target = factory.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
@@ -51,7 +56,7 @@ impl LayeredSurface {
                 bitmap: HBITMAP::default(),
                 capacity: (0, 0),
                 target,
-                scene: Scene::new()?,
+                scene: Scene::new(wrapper)?,
             };
             let at_rest = surface.rect(island::WIDTH, island::HEIGHT);
             surface.resize((at_rest.width, at_rest.height))?;
