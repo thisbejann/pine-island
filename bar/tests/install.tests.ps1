@@ -241,6 +241,19 @@ Test 'paths with spaces, run from another working directory' {
   Ok ($r2.Out -match 'Already installed') 'idempotent with spaces too'
 }
 
+Test 'a relative ConfigDir resolves against the PowerShell location' {
+  $base = New-Case 'relative'; $c = Join-Path $base 'yasb'; Seed-Config $c
+  # Set-Location moves PowerShell's location but not the process folder, as in an open session after cd.
+  $cmd = "Set-Location -LiteralPath '$base'; & '$Install' -ConfigDir '.\yasb' -LinkType $Mode; exit `$LASTEXITCODE"
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = 'powershell.exe'; $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -Command `"$cmd`""
+  $psi.WorkingDirectory = $Root; $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+  $p = [Diagnostics.Process]::Start($psi); $out = $p.StandardOutput.ReadToEnd() + $p.StandardError.ReadToEnd(); $p.WaitForExit()
+  Ok ($p.ExitCode -eq 0) "exits 0 $(if ($p.ExitCode) { $out })"
+  Ok (Is-Linked "$c\config.yaml" $SrcCfg) 'installed into <location>\yasb'
+  Ok (-not (Test-Path (Join-Path $Root 'yasb'))) 'nothing made under the process folder'
+}
+
 Test 'the install is interrupted-safe: a mismatching repo file stops before changes' {
   $base = New-Case 'norepo'; $copy = Join-Path $base 'bar'; New-Item -ItemType Directory -Path $copy | Out-Null
   Copy-Item "$Repo\bar\install.ps1", "$Repo\bar\config.yaml" $copy   # styles.css deliberately missing

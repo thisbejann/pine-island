@@ -35,7 +35,8 @@ if (-not $ConfigDir) {
   if ($env:YASB_CONFIG_HOME) { $ConfigDir = $env:YASB_CONFIG_HOME }
   else { $ConfigDir = Join-Path $env:USERPROFILE '.config\yasb' }
 }
-$ConfigDir = [IO.Path]::GetFullPath($ConfigDir).TrimEnd('\')
+# Resolve against PowerShell's location (not the process folder), and expand ~.
+$ConfigDir = [IO.Path]::GetFullPath($PSCmdlet.GetUnresolvedProviderPathFromPSPath($ConfigDir)).TrimEnd('\')
 $SourceDir = [IO.Path]::GetFullPath($PSScriptRoot)
 
 foreach ($f in $Files) {
