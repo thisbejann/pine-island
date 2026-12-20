@@ -10,18 +10,50 @@
   3. Links <ConfigDir>\config.yaml and styles.css to the files in this repo
      (symlink; falls back to a hard link when symlinks need elevation).
 
-  Safe to re-run: links that already point at this repo are left alone and no new backup is made.
+  4. Builds (or locates) the release Island app, copies it to %LOCALAPPDATA%\pine-island\island.exe
+     (so a rebuild or a removed checkout never leaves the app without its file), registers that
+     path in the per-user Run key so it starts at sign-in, and starts it now if it is not running.
+     No binary is ever committed.
+
+  Safe to re-run: links that already point at this repo are left alone and no new backup is made;
+  the Run entry is rewritten only when it differs (a stale path is replaced).
 
 .PARAMETER ConfigDir
   YASB config folder. Default: %YASB_CONFIG_HOME%, else %USERPROFILE%\.config\yasb.
 
 .PARAMETER LinkType
   Auto (symlink, then hard link), Symlink, or HardLink.
+
+.PARAMETER IslandExe
+  The Island app to install. Default: build target\release\island.exe with cargo (when cargo is on
+  PATH), else use the one already built.
+
+.PARAMETER IslandDir
+  Where the Island app is installed. Default: %LOCALAPPDATA%\pine-island.
+
+.PARAMETER RunKey
+  Registry key holding the start-at-sign-in entry. Default: the per-user Run key. Tests point it at a
+  throw-away key.
+
+.PARAMETER SkipIsland
+  Install only the Bar (config, stylesheet, .env); leave the Island app and the Run key alone.
+
+.PARAMETER NoStart
+  Register the Island app but do not start it now.
+
+.PARAMETER Uninstall
+  Remove the Run entry, stop the installed Island app and delete it. The Bar's files are not touched.
 #>
 [CmdletBinding()]
 param(
   [string]$ConfigDir,
-  [ValidateSet('Auto', 'Symlink', 'HardLink')][string]$LinkType = 'Auto'
+  [ValidateSet('Auto', 'Symlink', 'HardLink')][string]$LinkType = 'Auto',
+  [string]$IslandExe,
+  [string]$IslandDir,
+  [string]$RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run',
+  [switch]$SkipIsland,
+  [switch]$NoStart,
+  [switch]$Uninstall
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,16 +71,46 @@ if (-not $ConfigDir) {
 $ConfigDir = [IO.Path]::GetFullPath($PSCmdlet.GetUnresolvedProviderPathFromPSPath($ConfigDir)).TrimEnd('\')
 $SourceDir = [IO.Path]::GetFullPath($PSScriptRoot)
 
+$RunValue = 'PineIsland'
+if (-not $IslandDir) { $IslandDir = Join-Path $env:LOCALAPPDATA 'pine-island' }
+$IslandDir = [IO.Path]::GetFullPath($PSCmdlet.GetUnresolvedProviderPathFromPSPath($IslandDir)).TrimEnd('\')
+$InstalledExe = Join-Path $IslandDir 'island.exe'
+
+# Island app processes running from $InstalledExe (a copy running from elsewhere is not ours to stop).
+function Get-IslandProcess {
+  @(Get-Process -Name island -ErrorAction SilentlyContinue | Where-Object {
+      try { Same-Path $_.Path $InstalledExe } catch { $false }
+    })
+}
+
+function Same-Path([string]$a, [string]$b) {
+  [string]::Equals([IO.Path]::GetFullPath($a).TrimEnd('\'), [IO.Path]::GetFullPath($b).TrimEnd('\'), 'OrdinalIgnoreCase')
+}
+
+if ($Uninstall) {
+  if (Test-Path -LiteralPath $RunKey) {
+    if ($null -ne (Get-ItemProperty -LiteralPath $RunKey -Name $RunValue -ErrorAction SilentlyContinue)) {
+      Remove-ItemProperty -LiteralPath $RunKey -Name $RunValue
+      Write-Host "Removed $RunValue from $RunKey."
+    }
+  }
+  Get-IslandProcess | Stop-Process -Force
+  if (Test-Path -LiteralPath $InstalledExe) {
+    # The process may need a moment to let go of its file.
+    for ($i = 0; $i -lt 20; $i++) {
+      try { Remove-Item -LiteralPath $InstalledExe -Force -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 100 }
+    }
+  }
+  Write-Host 'Island app uninstalled.'
+  return
+}
+
 foreach ($f in $Files) {
   if (-not (Test-Path -LiteralPath (Join-Path $SourceDir $f) -PathType Leaf)) {
     throw "Missing $f next to the install script ($SourceDir)."
   }
 }
 if ($ConfigDir -eq $SourceDir) { throw 'ConfigDir must not be the repo folder itself.' }
-
-function Same-Path([string]$a, [string]$b) {
-  [string]::Equals([IO.Path]::GetFullPath($a).TrimEnd('\'), [IO.Path]::GetFullPath($b).TrimEnd('\'), 'OrdinalIgnoreCase')
-}
 
 # True when anything sits at $Path, a dangling symlink included (Test-Path says no to those).
 function Test-Entry([string]$Path) {
@@ -282,4 +344,55 @@ if ($todo.Count -eq 0) { Write-Host 'Already installed; nothing to do.' }
 else { Write-Host ("Linked {0} ({1})." -f ($todo -join ', '), (($used | Select-Object -Unique) -join ', ')) }
 if ($used -contains 'hardlink') {
   Write-Warning 'Hard links break when git replaces a file (checkout, pull). Re-run this script to heal them, or enable Developer Mode for symlinks.'
+}
+
+# ---------------------------------------------------------------- Island app + Run key
+if ($SkipIsland) { return }
+
+$RepoRoot = Split-Path $SourceDir
+if ($IslandExe) {
+  $built = [IO.Path]::GetFullPath($PSCmdlet.GetUnresolvedProviderPathFromPSPath($IslandExe))
+} else {
+  $built = Join-Path $RepoRoot 'target\release\island.exe'
+  if (Get-Command cargo -ErrorAction SilentlyContinue) {
+    Write-Host 'Building the Island app (cargo build --release -p island)...'
+    Push-Location $RepoRoot
+    try { & cargo build --release -p island; $built_ok = ($LASTEXITCODE -eq 0) } finally { Pop-Location }
+    if (-not $built_ok) {
+      if (Test-Path -LiteralPath $built) { Write-Warning 'The build failed; installing the Island app that was built before.' }
+      else { throw 'Building the Island app failed.' }
+    }
+  }
+}
+if (-not (Test-Path -LiteralPath $built -PathType Leaf)) {
+  throw "No Island app at $built. Install the Rust toolchain and re-run, or pass -IslandExe."
+}
+
+New-Item -ItemType Directory -Path $IslandDir -Force | Out-Null
+$same = (Test-Path -LiteralPath $InstalledExe) -and ((Get-FileHash -LiteralPath $built).Hash -eq (Get-FileHash -LiteralPath $InstalledExe).Hash)
+$wasRunning = @(Get-IslandProcess).Count -gt 0
+if (-not $same) {
+  Get-IslandProcess | Stop-Process -Force
+  # Copy to a side name first: a failed copy never leaves a half-written app under the real name.
+  $tmp = "$InstalledExe.new"
+  for ($i = 0; ; $i++) {
+    try { Copy-Item -LiteralPath $built -Destination $tmp -Force -ErrorAction Stop; Move-Item -LiteralPath $tmp -Destination $InstalledExe -Force -ErrorAction Stop; break }
+    catch { if ($i -ge 20) { throw }; Start-Sleep -Milliseconds 100 }
+  }
+  Write-Host "Installed the Island app to $InstalledExe"
+}
+
+$want = '"' + $InstalledExe + '"'
+if (-not (Test-Path -LiteralPath $RunKey)) { New-Item -Path $RunKey -Force | Out-Null }
+$have = $null
+$prop = Get-ItemProperty -LiteralPath $RunKey -Name $RunValue -ErrorAction SilentlyContinue
+if ($prop) { $have = $prop.$RunValue }
+if ($have -ne $want) {
+  Set-ItemProperty -LiteralPath $RunKey -Name $RunValue -Value $want -Type String
+  Write-Host "Registered the Island app to start at sign-in ($RunKey\$RunValue)."
+} else { Write-Host 'Island app already registered to start at sign-in.' }
+
+if (-not $NoStart -and @(Get-IslandProcess).Count -eq 0) {
+  Start-Process -FilePath $InstalledExe -WorkingDirectory $IslandDir
+  Write-Host 'Started the Island app.'
 }

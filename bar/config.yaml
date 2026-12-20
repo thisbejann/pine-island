@@ -21,11 +21,13 @@ bars:
       always_on_top: true
       windows_app_bar: true
       hide_on_fullscreen: true
+    # Geometry (pill height, gap above it) is pinned to the Island app's constants in
+    # crates/island-core/src/lib.rs (mod bar); CI fails when they disagree.
     dimensions:
       width: "100%"
-      height: 40
+      height: 33
     padding:
-      top: 5
+      top: 10
       left: 10
       bottom: 0
       right: 10

@@ -94,6 +94,8 @@ pub enum Event {
     },
     /// A fullscreen app has (or no longer has) focus.
     Fullscreen(bool),
+    /// A window on the Bar's monitor is (or no longer is) maximized.
+    Maximized(bool),
     /// A left click on the window, `x` and `y` in DIPs from its top-left corner. On the
     /// Island it opens the Player; on the open Player it hits whatever is there.
     Click {
@@ -116,6 +118,11 @@ pub enum Command {
     /// The Island became visible: draw the view, then show the window.
     Show,
     Hide,
+    /// The Solid strip must be on screen: a window is maximized and no fullscreen app is
+    /// in front. Asked again when the strip may have lost its place (YASB restarted).
+    ShowStrip,
+    /// The Solid strip must go.
+    HideStrip,
     /// Still visible, but the view changed: draw it again.
     Redraw,
     /// Call [`Island::tick`] after this long (whole milliseconds, at least 1). One-shot;
@@ -268,6 +275,9 @@ impl Session {
 pub struct Island {
     session: Option<Session>,
     fullscreen: bool,
+    maximized: bool,
+    /// `Event::Maximized(true)` arrived while the strip was already up.
+    strip_nudged: bool,
     view: View,
     clock: Arc<dyn Clock>,
     /// Absolute clock time of the wake-up the window was last told to set.
@@ -300,6 +310,8 @@ impl Island {
         Island {
             session: None,
             fullscreen: false,
+            maximized: false,
+            strip_nudged: false,
             view: View::HIDDEN,
             clock,
             scheduled: None,
@@ -319,6 +331,11 @@ impl Island {
     /// True while a session exists, so the window knows to watch for fullscreen apps.
     pub fn has_session(&self) -> bool {
         self.session.is_some()
+    }
+
+    /// The Solid strip is on screen: a window is maximized and no fullscreen app covers it.
+    pub fn strip_visible(&self) -> bool {
+        self.maximized && !self.fullscreen
     }
 
     /// The Player is open or opening: the window wants Esc and outside clicks.
@@ -369,6 +386,7 @@ impl Island {
 
     fn run(&mut self, events: impl IntoIterator<Item = Event>) -> Vec<Command> {
         let before = self.view.clone();
+        let strip_before = self.strip_visible();
         // A clock that went backwards must not freeze the song until it catches up:
         // start the position clock over from the reading we have now.
         let now = self.clock.now();
@@ -380,7 +398,16 @@ impl Island {
             self.apply(event);
         }
         self.refresh();
-        let mut commands: Vec<Command> = diff(&before, &self.view).into_iter().collect();
+        let mut commands: Vec<Command> = Vec::new();
+        match (strip_before, self.strip_visible()) {
+            (false, true) => commands.push(Command::ShowStrip),
+            (true, false) => commands.push(Command::HideStrip),
+            // Asked for again: the window re-asserts its place, nothing else changes.
+            (true, true) if self.strip_nudged => commands.push(Command::ShowStrip),
+            _ => {}
+        }
+        self.strip_nudged = false;
+        commands.extend(diff(&before, &self.view));
         commands.extend(self.reschedule());
         commands.extend(self.lookups.drain(..).map(Command::Lookup));
         commands.append(&mut self.outbox);
@@ -480,6 +507,12 @@ impl Island {
                 }
             }
             Event::Fullscreen(on) => self.fullscreen = on,
+            Event::Maximized(on) => {
+                // An "on" while already on is the window saying the strip may have lost its
+                // place (the Bar restarted), so it is passed on.
+                self.strip_nudged |= on && self.maximized;
+                self.maximized = on;
+            }
             Event::Click { x, y } => self.click(x, y),
             Event::OutsideClick | Event::Escape => {
                 if self.open {
