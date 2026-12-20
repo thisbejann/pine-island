@@ -55,6 +55,18 @@ function Test-Entry([string]$Path) {
   try { [void][IO.File]::GetAttributes($Path); return $true } catch { return $false }
 }
 
+# False for a missing file and for a dangling symlink: its target is gone, so there is nothing to read or back up.
+# (PS 5.1 Test-Path calls a dangling symlink present, and reading it then throws.)
+function Test-HasContent([string]$Path) {
+  if (-not (Test-Entry $Path)) { return $false }
+  try { ([IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')).Dispose(); return $true }
+  catch {
+    $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }
+    # Any other failure (locked, denied) means real content: count it, so it is backed up or the run stops.
+    return -not ($e -is [IO.FileNotFoundException] -or $e -is [IO.DirectoryNotFoundException])
+  }
+}
+
 # True when $Path already is a link (symlink or hard link) to $Source.
 function Test-LinkedTo([string]$Path, [string]$Source) {
   if (-not (Test-Path -LiteralPath $Path)) { return $false }
@@ -89,7 +101,7 @@ function Get-Unquoted([string]$v) {
 # The literal api_key of the weather widget in a YASB config, or $null. Never logs the value.
 # Other widgets (AI chat, ...) have api_key fields too: only one whose nearest preceding type: is the weather widget counts.
 function Get-ConfigKey([string]$ConfigFile) {
-  if (-not (Test-Path -LiteralPath $ConfigFile -PathType Leaf)) { return $null }
+  if (-not (Test-HasContent $ConfigFile)) { return $null }
   $type = ''
   foreach ($line in [IO.File]::ReadAllLines($ConfigFile)) {
     $t = [regex]::Match($line, '^\s*type:\s*(?<v>.*)$')
@@ -190,7 +202,7 @@ $hasUserContent = $false
 # A file that is byte-for-byte the repo's own (a hard link that git or an editor broke) holds nothing to lose.
 foreach ($f in $todo) {
   $cur = Join-Path $ConfigDir $f
-  if (Test-Path -LiteralPath $cur) {
+  if (Test-HasContent $cur) {
     $same = $false
     try { $same = [Convert]::ToBase64String([IO.File]::ReadAllBytes($cur)) -eq [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $SourceDir $f))) } catch { }
     if (-not $same) { $hasUserContent = $true }
@@ -201,7 +213,7 @@ if ($hasUserContent) {
   Copy-Item -LiteralPath $ConfigDir -Destination $backup -Recurse -Force
   foreach ($f in $todo) {
     $orig = Join-Path $ConfigDir $f
-    if (Test-Path -LiteralPath $orig) {
+    if (Test-HasContent $orig) {
       $copy = Join-Path $backup $f
       # Copy-Item keeps a symlink as a link; the backup must hold the real bytes.
       $ci = Get-Item -LiteralPath $copy -Force
@@ -213,7 +225,7 @@ if ($hasUserContent) {
   # Verify before touching the original.
   foreach ($f in $todo) {
     $orig = Join-Path $ConfigDir $f
-    if (Test-Path -LiteralPath $orig) {
+    if (Test-HasContent $orig) {
       $a = [IO.File]::ReadAllBytes($orig); $b2 = [IO.File]::ReadAllBytes((Join-Path $backup $f))
       if ($a.Length -ne $b2.Length -or [Convert]::ToBase64String($a) -ne [Convert]::ToBase64String($b2)) {
         throw "Backup of $f does not match the original; nothing was changed."
