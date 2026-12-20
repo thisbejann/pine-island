@@ -1,6 +1,12 @@
 //! Island core: pure logic with no Win32 dependency.
 
+mod clock;
+mod lrc;
+mod lyrics;
 mod session;
+pub use clock::*;
+pub use lrc::*;
+pub use lyrics::*;
 pub use session::*;
 
 /// An sRGB colour, `0xRRGGBB`.

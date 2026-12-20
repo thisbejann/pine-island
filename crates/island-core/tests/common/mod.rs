@@ -70,6 +70,7 @@ impl FakeMedia {
             session: id(app),
             title: title.map(Into::into),
             artist: artist.map(Into::into),
+            album: None,
             cover,
         });
     }

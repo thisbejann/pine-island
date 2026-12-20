@@ -4,8 +4,12 @@
 //! [`Island::pump`] drains it and says what the window must do next. This is the
 //! project's single test seam: tests push the same events a real source would.
 
+use crate::{
+    clean_artist, clean_title, Clock, LookupRequest, Lyrics, LyricsOutcome, SystemClock, TrackKey,
+};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// Largest cover edge the core accepts, in pixels. Bigger images are the adapter's bug.
 pub const MAX_COVER_EDGE: u32 = 256;
@@ -65,7 +69,22 @@ pub enum Event {
         session: SessionId,
         title: Option<String>,
         artist: Option<String>,
+        album: Option<String>,
         cover: Option<Cover>,
+    },
+    /// Where the song is, as the session reports it: `position` is the playback
+    /// position at the moment of the report, `duration` the track's length when known.
+    Timeline {
+        session: SessionId,
+        position: Duration,
+        duration: Option<Duration>,
+        rate: f64,
+    },
+    /// A lookup finished. `key` says which track it was for; if that is no longer the
+    /// current track the answer is stale and ignored.
+    Lyrics {
+        key: TrackKey,
+        outcome: LyricsOutcome,
     },
     Playback {
         session: SessionId,
@@ -76,13 +95,21 @@ pub enum Event {
 }
 
 /// What the window must do after events were applied.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     /// The Island became visible: draw the view, then show the window.
     Show,
     Hide,
     /// Still visible, but the view changed: draw it again.
     Redraw,
+    /// Call [`Island::tick`] after this long (whole milliseconds, at least 1). One-shot;
+    /// replaces any wake-up asked for before. The next Lyric line starts then.
+    Wake(Duration),
+    /// Cancel the pending wake-up: nothing changes on its own until the next event.
+    Sleep,
+    /// Fetch lyrics for this track from the lyrics source and push the answer back as
+    /// [`Event::Lyrics`]. Asked once per track.
+    Lookup(LookupRequest),
 }
 
 /// What the window draws.
@@ -93,6 +120,8 @@ pub struct View {
     pub text: String,
     /// Paused: draw dimmed, with a play icon.
     pub paused: bool,
+    /// `text` is a synced Lyric line rather than "title — artist".
+    pub lyric: bool,
     pub cover: Option<Cover>,
 }
 
@@ -101,16 +130,87 @@ impl View {
         visible: false,
         text: String::new(),
         paused: false,
+        lyric: false,
         cover: None,
     };
+}
+
+/// Where a song was at `at` (clock time), and how fast it moves.
+struct Timeline {
+    position: Duration,
+    at: Duration,
+    duration: Option<Duration>,
+    rate: f64,
+}
+
+/// Fastest playback rate believed; anything else is a broken report.
+const MAX_RATE: f64 = 16.0;
+
+enum LyricState {
+    /// No track to look up (no title or no length yet).
+    Idle,
+    Pending(TrackKey),
+    Ready(TrackKey, Lyrics),
+    /// Looked up and nothing synced came back, or the lookup failed.
+    Missing(TrackKey),
+}
+
+impl LyricState {
+    fn key(&self) -> Option<&TrackKey> {
+        match self {
+            LyricState::Idle => None,
+            LyricState::Pending(k) | LyricState::Ready(k, _) | LyricState::Missing(k) => Some(k),
+        }
+    }
 }
 
 struct Session {
     id: SessionId,
     title: Option<String>,
     artist: Option<String>,
+    album: Option<String>,
     cover: Option<Cover>,
     playback: Playback,
+    timeline: Option<Timeline>,
+    lyrics: LyricState,
+}
+
+impl Session {
+    /// Playback position now, extrapolated from the last report and clamped to the track.
+    fn position(&self, now: Duration) -> Option<Duration> {
+        let t = self.timeline.as_ref()?;
+        let mut pos = t.position;
+        if self.playback == Playback::Playing {
+            let moved = now.saturating_sub(t.at).as_secs_f64() * t.rate;
+            pos = pos.saturating_add(Duration::try_from_secs_f64(moved).unwrap_or(Duration::MAX));
+        }
+        Some(t.duration.map_or(pos, |d| pos.min(d)))
+    }
+
+    /// Makes the timeline's anchor "now", so a change of state starts from the right place.
+    fn rebase(&mut self, now: Duration) {
+        if let Some(pos) = self.position(now) {
+            if let Some(t) = &mut self.timeline {
+                t.position = pos;
+                t.at = now;
+            }
+        }
+    }
+
+    /// The track to look lyrics up for, once it has a title and a length.
+    fn track_key(&self) -> Option<TrackKey> {
+        let duration = self.timeline.as_ref()?.duration?;
+        let secs = (duration.as_secs_f64().round() as u64).clamp(1, u32::MAX as u64) as u32;
+        let title = clean_title(self.title.as_deref().unwrap_or(""));
+        if title.is_empty() {
+            return None;
+        }
+        Some(TrackKey {
+            title,
+            artist: clean_artist(self.artist.as_deref().unwrap_or("")),
+            duration_secs: secs,
+        })
+    }
 }
 
 /// The state machine. Own it on the UI thread; feed it through [`Island::pump`].
@@ -118,6 +218,10 @@ pub struct Island {
     session: Option<Session>,
     fullscreen: bool,
     view: View,
+    clock: Arc<dyn Clock>,
+    /// Absolute clock time of the wake-up the window was last told to set.
+    scheduled: Option<Duration>,
+    lookups: Vec<LookupRequest>,
 }
 
 impl Default for Island {
@@ -128,10 +232,18 @@ impl Default for Island {
 
 impl Island {
     pub fn new() -> Self {
+        Self::with_clock(Arc::new(SystemClock::new()))
+    }
+
+    /// An Island that reads time from `clock`.
+    pub fn with_clock(clock: Arc<dyn Clock>) -> Self {
         Island {
             session: None,
             fullscreen: false,
             view: View::HIDDEN,
+            clock,
+            scheduled: None,
+            lookups: Vec::new(),
         }
     }
 
@@ -146,21 +258,32 @@ impl Island {
 
     /// Applies one event.
     pub fn handle(&mut self, event: Event) -> Vec<Command> {
-        let before = self.view.clone();
-        self.apply(event);
-        self.refresh();
-        diff(&before, &self.view).into_iter().collect()
+        self.run([event])
     }
 
-    /// Applies everything in `feed`, in order, and returns the one command (if any)
-    /// that takes the window from what it showed to what it must show now.
+    /// Applies everything in `feed`, in order, and returns the commands that take the
+    /// window from what it showed to what it must show now.
     pub fn pump(&mut self, feed: &Feed) -> Vec<Command> {
+        self.run(feed.drain())
+    }
+
+    /// The wake-up set by [`Command::Wake`] fired: time has passed, the Lyric line may
+    /// have changed.
+    pub fn tick(&mut self) -> Vec<Command> {
+        self.scheduled = None;
+        self.run([])
+    }
+
+    fn run(&mut self, events: impl IntoIterator<Item = Event>) -> Vec<Command> {
         let before = self.view.clone();
-        for event in feed.drain() {
+        for event in events {
             self.apply(event);
         }
         self.refresh();
-        diff(&before, &self.view).into_iter().collect()
+        let mut commands: Vec<Command> = diff(&before, &self.view).into_iter().collect();
+        commands.extend(self.reschedule());
+        commands.extend(self.lookups.drain(..).map(Command::Lookup));
+        commands
     }
 
     fn apply(&mut self, event: Event) {
@@ -172,8 +295,11 @@ impl Island {
                         id,
                         title: None,
                         artist: None,
+                        album: None,
                         cover: None,
                         playback: Playback::Stopped,
+                        timeline: None,
+                        lyrics: LyricState::Idle,
                     });
                 }
             }
@@ -181,17 +307,61 @@ impl Island {
                 session,
                 title,
                 artist,
+                album,
                 cover,
             } => {
                 if let Some(s) = self.current(&session) {
                     s.title = title;
                     s.artist = artist;
+                    s.album = album;
                     s.cover = cover;
                 }
             }
-            Event::Playback { session, state } => {
+            Event::Timeline {
+                session,
+                position,
+                duration,
+                rate,
+            } => {
+                let now = self.clock.now();
                 if let Some(s) = self.current(&session) {
-                    s.playback = state;
+                    let rate = if rate.is_finite() {
+                        rate.clamp(0.0, MAX_RATE)
+                    } else {
+                        1.0
+                    };
+                    s.timeline = Some(Timeline {
+                        position,
+                        at: now,
+                        duration: duration.filter(|d| !d.is_zero()),
+                        rate,
+                    });
+                }
+            }
+            Event::Playback { session, state } => {
+                let now = self.clock.now();
+                if let Some(s) = self.current(&session) {
+                    // Freeze (or restart) the position clock exactly at the change.
+                    if s.playback != state {
+                        s.rebase(now);
+                        s.playback = state;
+                    }
+                }
+            }
+            Event::Lyrics { key, outcome } => {
+                if let Some(s) = self.session.as_mut() {
+                    if matches!(&s.lyrics, LyricState::Pending(k) if *k == key) {
+                        let max = Duration::from_secs(key.duration_secs as u64);
+                        s.lyrics = match outcome {
+                            LyricsOutcome::Found(lrc) => match Lyrics::parse(&lrc, Some(max)) {
+                                Some(l) => LyricState::Ready(key, l),
+                                None => LyricState::Missing(key),
+                            },
+                            LyricsOutcome::NotFound | LyricsOutcome::Failed => {
+                                LyricState::Missing(key)
+                            }
+                        };
+                    }
                 }
             }
             Event::Fullscreen(on) => self.fullscreen = on,
@@ -203,16 +373,99 @@ impl Island {
     }
 
     fn refresh(&mut self) {
+        let now = self.clock.now();
+        if let Some(s) = self.session.as_mut() {
+            sync_lookup(s, &mut self.lookups);
+        }
         self.view = match &self.session {
-            Some(s) if s.playback != Playback::Stopped && !self.fullscreen => View {
-                visible: true,
-                text: line(s.title.as_deref(), s.artist.as_deref()),
-                paused: s.playback == Playback::Paused,
-                cover: s.cover.clone(),
-            },
+            Some(s) if s.playback != Playback::Stopped && !self.fullscreen => {
+                let lyric = lyric_line(s, now);
+                View {
+                    visible: true,
+                    lyric: lyric.is_some(),
+                    text: lyric.unwrap_or_else(|| line(s.title.as_deref(), s.artist.as_deref())),
+                    paused: s.playback == Playback::Paused,
+                    cover: s.cover.clone(),
+                }
+            }
             _ => View::HIDDEN,
         };
     }
+
+    /// Tells the window when to wake next, if that changed: at the next line boundary,
+    /// and never while nothing moves (paused, hidden, no lyrics).
+    fn reschedule(&mut self) -> Option<Command> {
+        let now = self.clock.now();
+        let due = self.next_boundary();
+        if due == self.scheduled {
+            return None;
+        }
+        self.scheduled = due;
+        Some(match due {
+            Some(at) => {
+                let ms = at.saturating_sub(now).as_secs_f64() * 1000.0;
+                Command::Wake(Duration::from_millis((ms.ceil() as u64).max(1)))
+            }
+            None => Command::Sleep,
+        })
+    }
+
+    /// Clock time at which the Lyric line next changes.
+    fn next_boundary(&self) -> Option<Duration> {
+        let s = self.session.as_ref().filter(|_| self.view.visible)?;
+        let LyricState::Ready(_, lyrics) = &s.lyrics else {
+            return None;
+        };
+        let t = s.timeline.as_ref()?;
+        if s.playback != Playback::Playing || t.rate <= 0.0 {
+            return None;
+        }
+        let now = self.clock.now();
+        let pos = s.position(now)?;
+        let next = lyrics.next_after(pos)?;
+        if t.duration.is_some_and(|d| next > d) {
+            return None;
+        }
+        // From the anchor, not from now: the answer stays put until a report moves it.
+        let wait = next.saturating_sub(t.position).as_secs_f64() / t.rate;
+        let at = t.at.saturating_add(Duration::try_from_secs_f64(wait).ok()?);
+        Some(at.max(now))
+    }
+}
+
+/// Keeps the session's lyric state in step with its track: a new track drops the old
+/// lyrics at once and (once its length is known) asks for new ones, one time.
+fn sync_lookup(s: &mut Session, lookups: &mut Vec<LookupRequest>) {
+    let mut want = s.track_key();
+    if let (Some(w), Some(have)) = (&mut want, s.lyrics.key()) {
+        // The same song reported a second longer or shorter is still the same song.
+        if w.title == have.title
+            && w.artist == have.artist
+            && w.duration_secs.abs_diff(have.duration_secs) <= 2
+        {
+            *w = have.clone();
+        }
+    }
+    if want.as_ref() == s.lyrics.key() {
+        return;
+    }
+    s.lyrics = LyricState::Idle;
+    if let (Some(key), true) = (want, s.playback != Playback::Stopped) {
+        lookups.push(LookupRequest {
+            key: key.clone(),
+            album: s.album.as_deref().map(clean_title).filter(|a| !a.is_empty()),
+        });
+        s.lyrics = LyricState::Pending(key);
+    }
+}
+
+/// The Lyric line at the session's position, when there is one worth showing.
+fn lyric_line(s: &Session, now: Duration) -> Option<String> {
+    let LyricState::Ready(_, lyrics) = &s.lyrics else {
+        return None;
+    };
+    let line = lyrics.line_at(s.position(now)?)?;
+    (!line.text.is_empty()).then(|| line.text.clone())
 }
 
 fn diff(before: &View, after: &View) -> Option<Command> {
@@ -256,7 +509,8 @@ impl Feed {
 
 /// The text line for a track: "title — artist", whichever parts exist.
 pub fn line(title: Option<&str>, artist: Option<&str>) -> String {
-    let (title, artist) = (clean(title), clean(artist));
+    let field = |t: Option<&str>| clean_text(t.unwrap_or(""), MAX_FIELD_CHARS);
+    let (title, artist) = (field(title), field(artist));
     match (title.is_empty(), artist.is_empty()) {
         (false, false) => format!("{title} — {artist}"),
         (false, true) => title,
@@ -268,16 +522,16 @@ pub fn line(title: Option<&str>, artist: Option<&str>) -> String {
 /// One line of printable text: control and bidi-override characters become spaces,
 /// runs of whitespace collapse, and the length is capped without splitting a
 /// joined emoji into a dangling joiner.
-fn clean(text: Option<&str>) -> String {
+pub(crate) fn clean_text(text: &str, max_chars: usize) -> String {
     let mut out = String::new();
     let mut gap = false;
     let mut kept = 0;
-    for c in text.unwrap_or("").chars() {
+    for c in text.chars() {
         if c.is_control() || c.is_whitespace() || is_bidi_control(c) {
             gap = !out.is_empty();
             continue;
         }
-        if kept == MAX_FIELD_CHARS {
+        if kept == max_chars {
             while out.ends_with(['\u{200d}', '\u{fe0f}']) {
                 out.pop();
             }
