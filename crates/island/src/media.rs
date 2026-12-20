@@ -75,6 +75,7 @@ struct Attached {
     session: GlobalSystemMediaTransportControlsSession,
     properties_token: i64,
     playback_token: i64,
+    timeline_token: i64,
 }
 
 struct Adapter {
@@ -105,18 +106,25 @@ impl Adapter {
                 .unwrap_or_default(),
         );
         self.feed.push(Event::SessionChanged(Some(id.clone())));
-        if let Some((title, artist, cover)) = self.properties(&session) {
+        if let Some((title, artist, album, cover)) = self.properties(&session) {
             self.feed.push(Event::Properties {
                 session: id.clone(),
                 title,
                 artist,
+                album,
                 cover,
             });
         }
-        self.feed.push(Event::Playback {
-            session: id,
-            state: playback(&session),
-        });
+        let state = playback(&session);
+        if let Some((position, duration, rate)) = timeline(&session, state) {
+            self.feed.push(Event::Timeline {
+                session: id.clone(),
+                position,
+                duration,
+                rate,
+            });
+        }
+        self.feed.push(Event::Playback { session: id, state });
     }
 
     fn attach(&mut self, session: &GlobalSystemMediaTransportControlsSession) {
@@ -133,21 +141,30 @@ impl Adapter {
             let _ = tx2.lock().map(|t| t.send(()));
             Ok(())
         }));
-        match (properties, playback) {
-            (Ok(properties_token), Ok(playback_token)) => {
+        let tx3 = Mutex::new(self.wake_tx.clone());
+        let timeline = session.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = tx3.lock().map(|t| t.send(()));
+            Ok(())
+        }));
+        match (properties, playback, timeline) {
+            (Ok(properties_token), Ok(playback_token), Ok(timeline_token)) => {
                 self.attached = Some(Attached {
                     session: session.clone(),
                     properties_token,
                     playback_token,
+                    timeline_token,
                 });
             }
-            // Half-subscribed: undo the half that worked so handlers never pile up.
-            (properties, playback) => {
+            // Partly subscribed: undo what worked so handlers never pile up.
+            (properties, playback, timeline) => {
                 if let Ok(token) = properties {
                     let _ = session.RemoveMediaPropertiesChanged(token);
                 }
                 if let Ok(token) = playback {
                     let _ = session.RemovePlaybackInfoChanged(token);
+                }
+                if let Ok(token) = timeline {
+                    let _ = session.RemoveTimelinePropertiesChanged(token);
                 }
             }
         }
@@ -159,16 +176,18 @@ impl Adapter {
         if let Some(a) = self.attached.take() {
             let _ = a.session.RemoveMediaPropertiesChanged(a.properties_token);
             let _ = a.session.RemovePlaybackInfoChanged(a.playback_token);
+            let _ = a.session.RemoveTimelinePropertiesChanged(a.timeline_token);
         }
     }
 
     fn properties(
         &mut self,
         session: &GlobalSystemMediaTransportControlsSession,
-    ) -> Option<(Option<String>, Option<String>, Option<Cover>)> {
+    ) -> Option<(Option<String>, Option<String>, Option<String>, Option<Cover>)> {
         let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
         let title = props.Title().ok().map(|s| s.to_string());
         let artist = props.Artist().ok().map(|s| s.to_string());
+        let album = props.AlbumTitle().ok().map(|s| s.to_string());
         let key = format!(
             "{}\0{}",
             title.as_deref().unwrap_or(""),
@@ -180,7 +199,7 @@ impl Adapter {
             self.cover = props.Thumbnail().ok().and_then(|t| decode(&t));
             self.cover_key = Some(key);
         }
-        Some((title, artist, self.cover.clone()))
+        Some((title, artist, album, self.cover.clone()))
     }
 }
 
@@ -193,6 +212,46 @@ fn playback(session: &GlobalSystemMediaTransportControlsSession) -> Playback {
         Ok(S::Opened | S::Changing) => Playback::Paused,
         _ => Playback::Stopped,
     }
+}
+
+/// Seconds between 1601-01-01 (Windows `DateTime`) and 1970-01-01.
+const WINDOWS_TO_UNIX_SECS: i64 = 11_644_473_600;
+/// A timeline stamped longer ago than this was not kept up to date: do not extrapolate it.
+const MAX_REPORT_AGE: Duration = Duration::from_secs(6 * 3600);
+
+/// Where the song is right now: the session's last report, moved forward by the time
+/// since it was stamped while playing. Also the track's length and the playback rate.
+fn timeline(
+    session: &GlobalSystemMediaTransportControlsSession,
+    state: Playback,
+) -> Option<(Duration, Option<Duration>, f64)> {
+    let t = session.GetTimelineProperties().ok()?;
+    let ticks = |span: windows::Foundation::TimeSpan| Duration::from_nanos(span.Duration.max(0) as u64 * 100);
+    let start = t.StartTime().ok().map(ticks).unwrap_or_default();
+    let end = t.EndTime().ok().map(ticks).unwrap_or_default();
+    let duration = end.checked_sub(start).filter(|d| !d.is_zero());
+    let mut position = t.Position().ok().map(ticks).unwrap_or_default();
+    let rate = session
+        .GetPlaybackInfo()
+        .ok()
+        .and_then(|i| i.PlaybackRate().ok())
+        .and_then(|r| r.Value().ok())
+        .filter(|r| r.is_finite() && *r > 0.0)
+        .unwrap_or(1.0);
+    if state == Playback::Playing {
+        let stamped = t.LastUpdatedTime().ok()?.UniversalTime;
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs_f64();
+        let stamped_unix = stamped as f64 / 1e7 - WINDOWS_TO_UNIX_SECS as f64;
+        if let Ok(age) = Duration::try_from_secs_f64(now_unix - stamped_unix) {
+            if age <= MAX_REPORT_AGE {
+                position += age.mul_f64(rate);
+            }
+        }
+    }
+    Some((position, duration, rate))
 }
 
 /// Decodes a thumbnail to a centre-cropped square of [`COVER_EDGE`] pixels.

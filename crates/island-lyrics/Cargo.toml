@@ -1,0 +1,12 @@
+[package]
+name = "island-lyrics"
+version = "0.1.0"
+edition = "2021"
+description = "The Island's lyrics adapter: LRCLIB lookup and the disk cache, behind island-core's LyricsSource."
+
+[dependencies]
+island-core = { path = "../island-core" }
+serde_json = "1"
+# TLS through Windows' own schannel: no bundled crypto stack to load into a 15 MB budget.
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+native-tls = "0.2"

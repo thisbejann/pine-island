@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/island-core", "crates/island"]
+members = ["crates/island-core", "crates/island-lyrics", "crates/island"]
 
 [profile.release]
 opt-level = "z"
