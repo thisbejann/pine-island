@@ -27,9 +27,9 @@ bars:
       width: "100%"
       height: 33
     padding:
-      top: 10
+      top: 5
       left: 10
-      bottom: 0
+      bottom: 5
       right: 10
     widgets:
       left:
@@ -135,8 +135,10 @@ widgets:
   weather:
     type: "yasb.weather.WeatherWidget"
     options:
-      label: "<span>{icon}</span> {temp}"
-      label_alt: "<span>{icon}</span> feels {feelslike}  H {max_temp}  L {min_temp}"
+      # Every part is a span on purpose: YASB gives each span the weather icon's name as a CSS
+      # class ("sunnyDay", ... or "N/A" with no data), and styles.css shows only the ones with data.
+      label: "<span>{icon}</span><span>{temp}</span>"
+      label_alt: "<span>{icon}</span><span>feels {feelslike}  H {max_temp}  L {min_temp}</span>"
       # The key comes from the .env file next to this config; the repo holds no secret.
       api_key: "$env:YASB_WEATHER_API_KEY"
       location: "Cairo, Egypt"

@@ -48,16 +48,19 @@ pub struct Rect {
 
 /// The Bar's geometry in device-independent pixels (96 DPI). These constants are the source
 /// of truth: `bar/config.yaml` must agree, and CI (`bar/tests/check_geometry.py`) fails when
-/// it does not. The Bar window is `HEIGHT` tall, `TOP` below the screen's top edge, and it
-/// reserves everything above its bottom edge (`RESERVED_HEIGHT`) as an app bar.
+/// it does not. The pills are `HEIGHT` tall, `TOP` below the screen's top edge with `BOTTOM`
+/// clear below them, and the Bar reserves all of that (`RESERVED_HEIGHT`) as an app bar, so the
+/// pills sit centred in the reserved band.
 pub mod bar {
     /// Gap between the top of the screen and the Bar's pills: `padding.top` in the config.
-    pub const TOP: f32 = 10.0;
+    pub const TOP: f32 = 5.0;
     /// Height of the pills and of the Bar window: `dimensions.height` in the config.
     pub const HEIGHT: f32 = 33.0;
-    /// Everything from the top edge of the screen to the bottom of the pills. A maximized
+    /// Gap between the bottom of the pills and the reserved area's edge: `padding.bottom`.
+    pub const BOTTOM: f32 = 5.0;
+    /// Everything from the top edge of the screen to `BOTTOM` below the pills. A maximized
     /// window starts here; the Solid strip covers it.
-    pub const RESERVED_HEIGHT: f32 = TOP + HEIGHT;
+    pub const RESERVED_HEIGHT: f32 = TOP + HEIGHT + BOTTOM;
 }
 
 /// Island geometry in device-independent pixels (96 DPI), from the prototype.
@@ -109,6 +112,8 @@ pub fn strip_rect(monitor: Rect, dpi: u32) -> Rect {
         width: monitor.width,
         // Rounded the way the Island window rounds its top and height, so at a fractional
         // scale the Island never ends a pixel below the strip.
-        height: (bar::TOP * scale(dpi)).round() as i32 + (bar::HEIGHT * scale(dpi)).round() as i32,
+        height: (bar::TOP * scale(dpi)).round() as i32
+            + (bar::HEIGHT * scale(dpi)).round() as i32
+            + (bar::BOTTOM * scale(dpi)).round() as i32,
     }
 }

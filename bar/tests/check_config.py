@@ -81,6 +81,48 @@ check("%a %d %b" in clock["label"], "date reads like 'Sun 20 Dec'")
 check(clock["callbacks"]["on_left"] == "toggle_calendar", "clock click opens the calendar")
 check(widgets["name"]["options"]["callbacks"]["on_left"] == "toggle_power_menu", "name chip opens the power menu")
 
+def rules(selector_re):
+    """(selector, {property: value}) for every stylesheet rule whose selector matches."""
+    stripped = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    out = []
+    for sel, body in re.findall(r"([^{}]+)\{([^}]*)\}", stripped):
+        for one in (s.strip() for s in sel.split(",")):
+            if re.search(selector_re, one):
+                out.append((" ".join(one.split()), dict((p.strip(), v.strip()) for p, v in re.findall(r"([\w-]+)\s*:\s*([^;]+);", body))))
+    return out
+
+
+print("name chip dot (issue #18)")
+label = widgets["name"]["options"]["label"]
+check("<span class='dot'>" in label, "the dot is a span with class 'dot' (YASB makes that span its own widget)")
+dot = [p for s, p in rules(r"^\.power-menu-widget \.dot$")]
+check(len(dot) == 1, "a '.power-menu-widget .dot' rule styles it (a '.label .dot' rule never matches)")
+if dot:
+    check(dot[0].get("color", "").lower() == "#ebbcba", "the dot is rose #ebbcba")
+    check(re.fullmatch(r"([4-9]|10)px", dot[0].get("font-size", "")) is not None, "the dot is small (4-10px)")
+check(not rules(r"\.label \.dot"), "no dead '.label .dot' rule")
+
+print("vertical centring (issue #18)")
+pills = r"^\.(power-menu-widget|systray|grouper|status|clock-widget|volume-widget|weather-widget|notification-widget)\b"
+vertical = ("margin-top", "margin-bottom", "padding-top", "padding-bottom", "line-height", "vertical-align")
+bad = [(s, k) for s, p in rules(pills) for k in p if k in vertical]
+check(not bad, f"no pill rule sets a vertical margin, padding or line-height ({bad})")
+# Shorthand is top right bottom left: with three or four values, top (1st) must equal bottom (3rd).
+shorthand = [(s, k, v) for s, p in rules(pills) for k, v in p.items()
+             if k in ("padding", "margin") and len(v.split()) >= 3 and v.split()[0] != v.split()[2]]
+check(not shorthand, f"padding and margin shorthands are vertically symmetric ({shorthand})")
+
+print("weather hides itself with no data (issue #18)")
+wopts = widgets["weather"]["options"]
+for key in ("label", "label_alt"):
+    parts = [p for p in re.split(r"(<span.*?>.*?</span>)", wopts[key]) if p]
+    check(all(p.startswith("<span") for p in parts), f"{key}: every part is a span, so none escapes the icon-class rule")
+base = [p for s, p in rules(r"^\.weather-widget \.(icon|label)$")]
+check(base and all(p.get("max-width") == "0" for p in base), "icon and label collapse to zero width by default (no data: nothing shows)")
+shown = {s.rsplit(".", 1)[1]: p for s, p in rules(r"^\.weather-widget \.icon\.\w+$")}
+check(set(shown) == set(wopts["icons"]), "every weather icon key has a rule that shows it again")
+check(all(p.get("max-width", "0") != "0" for p in shown.values()), "those rules lift the zero width")
+
 print("no secret in the repo")
 raw = (BAR / "config.yaml").read_text(encoding="utf-8")
 check(widgets["weather"]["options"]["api_key"] == "$env:YASB_WEATHER_API_KEY", "API key is read from .env")

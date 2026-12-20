@@ -42,13 +42,13 @@ def swap(text, old, new):
 
 
 expect("the repo as it is passes", run(), True)
-expect("config top offset changed", run(config=swap(CONFIG, "top: 10", "top: 5")), False)
+expect("config top offset changed", run(config=swap(CONFIG, "top: 5", "top: 10")), False)
 expect("config height changed", run(config=swap(CONFIG, "height: 33", "height: 40")), False)
-expect("config bottom padding added", run(config=swap(CONFIG, "bottom: 0", "bottom: 4")), False)
+expect("config bottom padding changed", run(config=swap(CONFIG, "bottom: 5", "bottom: 0")), False)
 expect("app bar reservation turned off", run(config=swap(CONFIG, "windows_app_bar: true", "windows_app_bar: false")), False)
-expect("Rust top offset changed", run(rust=swap(RUST, "pub const TOP: f32 = 10.0;", "pub const TOP: f32 = 11.0;\n    //")), False)
-expect("Rust height changed", run(rust=swap(RUST, "pub const HEIGHT: f32 = 33.0;\n    /// Everything", "pub const HEIGHT: f32 = 34.0;\n    /// Everything")), False)
-expect("Rust reserved height decoupled", run(rust=swap(RUST, "RESERVED_HEIGHT: f32 = TOP + HEIGHT;", "RESERVED_HEIGHT: f32 = 50.0;")), False)
+expect("Rust top offset changed", run(rust=swap(RUST, "pub const TOP: f32 = 5.0;", "pub const TOP: f32 = 6.0;\n    //")), False)
+expect("Rust height changed", run(rust=swap(RUST, "pub const HEIGHT: f32 = 33.0;\n    /// Gap", "pub const HEIGHT: f32 = 34.0;\n    /// Gap")), False)
+expect("Rust reserved height decoupled", run(rust=swap(RUST, "RESERVED_HEIGHT: f32 = TOP + HEIGHT + BOTTOM;", "RESERVED_HEIGHT: f32 = 50.0;")), False)
 expect("stylesheet pins another pill height", run(css=CSS + "\n.yasb-bar .widget {\n  height: 40px;\n}\n"), False)
 expect("stylesheet gives the bar a margin", run(css=swap(CSS, ".yasb-bar {\n  background-color: transparent;", ".yasb-bar {\n  margin-top: 5px;\n  background-color: transparent;")), False)
 expect("stylesheet pins the right pill height", run(css=CSS + "\n.yasb-bar .widget {\n  height: 33px;\n}\n"), True)

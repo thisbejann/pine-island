@@ -240,7 +240,7 @@ fn island_window_sits_over_the_bar_and_quits_on_close() {
             (px(420.0), px(33.0)),
             "{actual:?}"
         );
-        assert_eq!(actual.y, monitor.y + px(10.0), "{actual:?}");
+        assert_eq!(actual.y, monitor.y + px(5.0), "{actual:?}");
         let centre = monitor.x * 2 + monitor.width;
         assert!(
             (actual.x * 2 + actual.width - centre).abs() <= 1,
@@ -527,7 +527,7 @@ fn a_click_opens_the_player_and_esc_closes_it_without_taking_the_focus() {
         (r.x * 2 + r.width - (monitor.x * 2 + monitor.width)).abs() <= 1,
         "the Player grows from the Island's centre: {r:?}"
     );
-    assert_eq!(r.y, monitor.y + px(10.0), "{r:?}");
+    assert_eq!(r.y, monitor.y + px(5.0), "{r:?}");
 
     press_escape();
     rig.wait_closed();
