@@ -428,6 +428,7 @@ impl Scene {
                 rows,
                 lines,
                 first,
+                last_first,
                 total,
             } => {
                 let mut y = player::lyric_row(0).y;
@@ -439,12 +440,11 @@ impl Scene {
                     y += area.h;
                 }
                 // A thin scroll thumb, only when there is more than fits.
-                if *total > player::LYRIC_ROWS {
+                if *last_first > 0 {
                     let first_row = player::lyric_row(0);
-                    let area_h = player::LYRIC_ROWS as f32 * first_row.h;
-                    let thumb_h = (area_h * player::LYRIC_ROWS as f32 / *total as f32).max(12.0);
-                    let range = (total - player::LYRIC_ROWS) as f32;
-                    let y = first_row.y + (area_h - thumb_h) * (*first as f32 / range);
+                    let area_h = player::LYRICS_HEIGHT;
+                    let thumb_h = (area_h * rows.len() as f32 / *total as f32).max(12.0);
+                    let y = first_row.y + (area_h - thumb_h) * (*first as f32 / *last_first as f32);
                     rt.FillRoundedRectangle(
                         &rounded(player::WIDTH - 9.0, y, 3.0, thumb_h, 1.5),
                         &rt.CreateSolidColorBrush(&color_a(palette::HL_MED, alpha), None)?,

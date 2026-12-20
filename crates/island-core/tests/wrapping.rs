@@ -177,6 +177,7 @@ fn plain_lyrics_wrap_and_every_line_can_be_scrolled_to() {
         rows,
         lines,
         first,
+        last_first,
         total,
     } = &h.player().lyrics
     else {
@@ -184,17 +185,22 @@ fn plain_lyrics_wrap_and_every_line_can_be_scrolled_to() {
     };
     // Rows of two lines are 46 tall: three fit in the list, not five.
     assert_eq!(
-        (rows.len(), lines.clone(), *first, *total),
-        (3, vec![2, 2, 2], 0, 10)
+        (rows.len(), lines.clone(), *first, *last_first, *total),
+        (3, vec![2, 2, 2], 0, 7, 10)
     );
 
     h.island.handle(Event::Scroll { rows: 1000 });
     let PlayerLyrics::Plain {
-        rows, first, total, ..
+        rows,
+        first,
+        last_first,
+        total,
+        ..
     } = &h.player().lyrics
     else {
         unreachable!()
     };
+    assert_eq!(first, last_first, "the scroll thumb is at the bottom");
     assert_eq!(
         first + rows.len(),
         *total,

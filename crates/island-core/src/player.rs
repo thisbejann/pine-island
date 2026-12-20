@@ -319,6 +319,8 @@ pub enum PlayerLyrics {
         /// How many lines (1 or 2) each of `rows` takes.
         lines: Vec<usize>,
         first: usize,
+        /// The furthest `first` can scroll to; 0 when everything fits.
+        last_first: usize,
         total: usize,
     },
 }

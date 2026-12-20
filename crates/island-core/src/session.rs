@@ -813,7 +813,8 @@ fn player_view(s: &Session, now: Duration, measure: &dyn player::Measure) -> Pla
                 PlayerLyrics::Synced(lyric_rows(lyrics, elapsed, s.browse, measure))
             }
             LyricState::Plain(_, lines) => {
-                let first = s.plain_scroll.min(plain_max_first(lines, measure));
+                let last_first = plain_max_first(lines, measure);
+                let first = s.plain_scroll.min(last_first);
                 // As many whole lines as fit, measured one at a time from `first`.
                 let counts: Vec<usize> = lines
                     .iter()
@@ -826,6 +827,7 @@ fn player_view(s: &Session, now: Duration, measure: &dyn player::Measure) -> Pla
                     rows: lines.iter().skip(first).take(shown).cloned().collect(),
                     lines: counts[..shown].to_vec(),
                     first,
+                    last_first,
                     total: lines.len(),
                 }
             }
