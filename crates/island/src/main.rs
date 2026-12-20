@@ -102,7 +102,8 @@ fn main() -> Result<()> {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.message == WM_TIMER {
                 tick += 1;
-                surface.draw(&format!("{} #{tick}", scene::PLACEHOLDER_LINE))?;
+                // A failed frame is skipped; the last good one stays on screen.
+                let _ = surface.draw(&format!("{} #{tick}", scene::PLACEHOLDER_LINE));
                 continue;
             }
             DispatchMessageW(&msg);

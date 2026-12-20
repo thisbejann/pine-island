@@ -3,7 +3,7 @@
 Launches island.exe with the given arguments and reports its memory and CPU over a stable interval.
 
 .EXAMPLE
-./tools/measure-island.ps1 -IslandArgs '--render','soft','--redraw-ms','250'
+./tools/measure-island.ps1 -IslandArgs '--redraw-ms','250'
 #>
 param(
     [string[]]$IslandArgs = @(),

@@ -1,7 +1,7 @@
 //! Integration/regression: the release binary shows the Island window where the Bar
 //! expects it, with the styles that keep it out of the way, and quits on WM_CLOSE.
 
-use island_core::{island, island_rect, scale, Rect};
+use island_core::{scale, Rect};
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -125,8 +125,14 @@ fn island_window_sits_over_the_bar_and_quits_on_close() {
             width: r.right - r.left,
             height: r.bottom - r.top,
         };
-        assert_eq!(actual, island_rect(monitor, dpi));
-        assert_eq!(actual.width, (island::WIDTH * scale(dpi)).round() as i32);
+        // The prototype's Island: 420x33 DIPs, 10 DIPs from the top, centred.
+        let px = |dips: f32| (dips * scale(dpi)).round() as i32;
+        assert_eq!(
+            (actual.width, actual.height),
+            (px(420.0), px(33.0)),
+            "{actual:?}"
+        );
+        assert_eq!(actual.y, monitor.y + px(10.0), "{actual:?}");
         let centre = monitor.x * 2 + monitor.width;
         assert!(
             (actual.x * 2 + actual.width - centre).abs() <= 1,
