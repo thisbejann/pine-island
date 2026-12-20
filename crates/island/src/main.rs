@@ -1,11 +1,13 @@
 //! The Island app: draws the Island over the Bar's centre slot while a media session plays.
 //!
 //! `island [--fake-media "Title|Artist[|paused]"] [--fake-duration SECS] [--fake-lyrics SPEC]
-//!  [--fake-log FILE] [--redraw-ms N]`
+//!  [--fake-log FILE] [--redraw-ms N] [--frame-log FILE]`
 //! - `--fake-media` replaces Windows' media sessions with one scripted session (tests, screenshots);
 //!   with it, lyrics come from `--fake-lyrics` (an LRC file, `plain:FILE`, or `none`, the default)
 //!   instead of the network, and `--fake-log` records the controls the Player sent it.
 //! - `--redraw-ms` redraws the view every N ms, a worst case for `tools/measure-island.ps1`.
+//! - `--frame-log` appends a line per drawn frame: microseconds since start, the morph,
+//!   and how long the draw took, so a test can see the morph's frame pacing.
 #![windows_subsystem = "windows"]
 
 mod fake;
@@ -14,6 +16,7 @@ mod hooks;
 mod layered;
 mod maximized;
 mod media;
+mod pacer;
 mod scene;
 mod strip;
 
@@ -22,12 +25,12 @@ use island_lyrics::{Cached, LrcLib, Worker};
 use media::Control;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize, INFINITE};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -78,8 +81,6 @@ pub(crate) fn primary_monitor() -> (Rect, u32) {
 const WM_FEED: u32 = WM_APP + 1;
 const REDRAW_TIMER: usize = 1;
 const FULLSCREEN_TIMER: usize = 2;
-/// One-shot: the next Lyric line starts.
-const LYRIC_TIMER: usize = 3;
 const FULLSCREEN_POLL_MS: u32 = 1000;
 /// Rows the lyrics list scrolls per wheel notch.
 const ROWS_PER_NOTCH: i32 = 2;
@@ -111,8 +112,30 @@ struct App {
     strip: strip::Strip,
     lyrics: Worker,
     session: Session,
+    /// The core's next wake-up: a Lyric line, a second of the Player, a frame of the morph.
+    pacer: pacer::Pacer,
     /// Pixels per DIP, to turn a click into the core's units.
     scale: f32,
+    frame_log: Option<FrameLog>,
+}
+
+/// `--frame-log`: one line per drawn frame, `micros morph draw_micros`.
+struct FrameLog {
+    file: std::fs::File,
+    origin: Instant,
+}
+
+impl FrameLog {
+    fn record(&mut self, started: Instant, morph: f32) {
+        use std::io::Write;
+        let _ = writeln!(
+            self.file,
+            "{} {:.4} {}",
+            started.duration_since(self.origin).as_micros(),
+            morph,
+            started.elapsed().as_micros()
+        );
+    }
 }
 
 impl App {
@@ -120,8 +143,12 @@ impl App {
         for command in &commands {
             match command {
                 Command::Show | Command::Redraw => {
+                    let started = Instant::now();
                     // A failed frame is skipped; the last good one stays on screen.
                     let _ = self.surface.draw(self.island.view());
+                    if let Some(log) = &mut self.frame_log {
+                        log.record(started, self.island.view().morph);
+                    }
                     if *command == Command::Show {
                         unsafe {
                             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
@@ -133,13 +160,11 @@ impl App {
                 },
                 Command::ShowStrip => self.strip.show(self.hwnd),
                 Command::HideStrip => self.strip.hide(),
-                Command::Wake(after) => unsafe {
-                    let ms = after.as_millis().clamp(1, u32::MAX as u128) as u32;
-                    SetTimer(Some(self.hwnd), LYRIC_TIMER, ms, None);
-                },
-                Command::Sleep => unsafe {
-                    let _ = KillTimer(Some(self.hwnd), LYRIC_TIMER);
-                },
+                Command::Wake(after) if self.island.animating() => {
+                    self.pacer.wake_next_frame(*after)
+                }
+                Command::Wake(after) => self.pacer.wake_after(*after),
+                Command::Sleep => self.pacer.cancel(),
                 Command::Lookup(request) => self.lyrics.lookup(request.clone()),
                 Command::Seek(to) => self.session.send(Control::Seek(*to)),
                 Command::PlayPause => self.session.send(Control::PlayPause),
@@ -226,6 +251,12 @@ fn main() -> Result<()> {
         .map(Duration::from_secs);
     let fake_lyrics = flag("--fake-lyrics").cloned();
     let fake_log = flag("--fake-log").map(std::path::PathBuf::from);
+    let frame_log = flag("--frame-log").and_then(|path| {
+        Some(FrameLog {
+            file: std::fs::File::create(path).ok()?,
+            origin: Instant::now(),
+        })
+    });
 
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -286,7 +317,9 @@ fn main() -> Result<()> {
             strip: strip::Strip::new(strip::Settings::from_env()),
             lyrics: Worker::new(source, feed.clone()),
             session,
+            pacer: pacer::Pacer::new()?,
             scale: scale(dpi),
+            frame_log,
         };
         maximized::install(hwnd);
         trim_working_set();
@@ -298,53 +331,68 @@ fn main() -> Result<()> {
         let mut first_wake = true;
         let mut wheel = 0i32;
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            match (msg.message, msg.wParam.0) {
-                (WM_FEED, _) => {
-                    WAKE_PENDING.store(false, Ordering::SeqCst);
-                    let commands = app.island.pump(&feed);
-                    app.dispatch(commands);
-                    if std::mem::take(&mut first_wake) {
-                        trim_working_set();
+        'run: loop {
+            // One message per pass, with the wake-up checked first, so a burst of messages
+            // cannot hold back a frame.
+            let woke = MsgWaitForMultipleObjectsEx(
+                Some(&[app.pacer.handle()]),
+                INFINITE,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            );
+            if woke == WAIT_FAILED {
+                return Err(windows::core::Error::from_thread());
+            }
+            if woke == WAIT_OBJECT_0 {
+                let commands = app.island.tick();
+                app.dispatch(commands);
+            }
+            if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    break 'run;
+                }
+                match (msg.message, msg.wParam.0) {
+                    (WM_FEED, _) => {
+                        WAKE_PENDING.store(false, Ordering::SeqCst);
+                        let commands = app.island.pump(&feed);
+                        app.dispatch(commands);
+                        if std::mem::take(&mut first_wake) {
+                            trim_working_set();
+                        }
                     }
-                }
-                (WM_TIMER, maximized::TIMER) => app.check_desktop(),
-                (WM_TIMER, FULLSCREEN_TIMER) => app.poll_fullscreen(),
-                (WM_TIMER, LYRIC_TIMER) => {
-                    let _ = KillTimer(Some(hwnd), LYRIC_TIMER);
-                    let commands = app.island.tick();
-                    app.dispatch(commands);
-                }
-                (WM_TIMER, REDRAW_TIMER) => {
-                    if app.island.view().visible {
-                        let _ = app.surface.draw(app.island.view());
+                    (WM_TIMER, maximized::TIMER) => app.check_desktop(),
+                    (WM_TIMER, FULLSCREEN_TIMER) => app.poll_fullscreen(),
+                    (WM_TIMER, REDRAW_TIMER) => {
+                        if app.island.view().visible {
+                            let _ = app.surface.draw(app.island.view());
+                        }
                     }
-                }
-                (WM_LBUTTONDOWN, _) if msg.hwnd == hwnd => {
-                    let (x, y) = (
-                        (msg.lParam.0 & 0xffff) as i16 as f32,
-                        ((msg.lParam.0 >> 16) & 0xffff) as i16 as f32,
-                    );
-                    app.event(Event::Click {
-                        x: x / app.scale,
-                        y: y / app.scale,
-                    });
-                }
-                (WM_MOUSEWHEEL, _) if msg.hwnd == hwnd => {
-                    // Touchpads send fractions of a notch: keep the remainder for the next one.
-                    wheel += (msg.wParam.0 >> 16) as u16 as i16 as i32;
-                    let notches = wheel / WHEEL_DELTA as i32;
-                    wheel -= notches * WHEEL_DELTA as i32;
-                    if notches != 0 {
-                        app.event(Event::Scroll {
-                            rows: -notches * ROWS_PER_NOTCH,
+                    (WM_LBUTTONDOWN, _) if msg.hwnd == hwnd => {
+                        let (x, y) = (
+                            (msg.lParam.0 & 0xffff) as i16 as f32,
+                            ((msg.lParam.0 >> 16) & 0xffff) as i16 as f32,
+                        );
+                        app.event(Event::Click {
+                            x: x / app.scale,
+                            y: y / app.scale,
                         });
                     }
-                }
-                (hooks::WM_OUTSIDE_CLICK, _) => app.event(Event::OutsideClick),
-                (hooks::WM_ESCAPE, _) => app.event(Event::Escape),
-                _ => {
-                    let _ = DispatchMessageW(&msg);
+                    (WM_MOUSEWHEEL, _) if msg.hwnd == hwnd => {
+                        // Touchpads send fractions of a notch: keep the remainder for the next one.
+                        wheel += (msg.wParam.0 >> 16) as u16 as i16 as i32;
+                        let notches = wheel / WHEEL_DELTA as i32;
+                        wheel -= notches * WHEEL_DELTA as i32;
+                        if notches != 0 {
+                            app.event(Event::Scroll {
+                                rows: -notches * ROWS_PER_NOTCH,
+                            });
+                        }
+                    }
+                    (hooks::WM_OUTSIDE_CLICK, _) => app.event(Event::OutsideClick),
+                    (hooks::WM_ESCAPE, _) => app.event(Event::Escape),
+                    _ => {
+                        let _ = DispatchMessageW(&msg);
+                    }
                 }
             }
         }

@@ -431,6 +431,7 @@ struct Rig {
     island: KillOnDrop,
     hwnd: HWND,
     log: std::path::PathBuf,
+    frames: std::path::PathBuf,
     dir: std::path::PathBuf,
 }
 
@@ -439,7 +440,11 @@ impl Rig {
         let dir = std::env::temp_dir().join(format!("pine-island-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (lrc, log) = (dir.join("song.lrc"), dir.join("log.txt"));
+        let (lrc, log, frames) = (
+            dir.join("song.lrc"),
+            dir.join("log.txt"),
+            dir.join("frames.txt"),
+        );
         std::fs::write(&lrc, SONG_LRC).unwrap();
         let island = launch(&[
             "--fake-media",
@@ -450,6 +455,8 @@ impl Rig {
             lrc.to_str().unwrap(),
             "--fake-log",
             log.to_str().unwrap(),
+            "--frame-log",
+            frames.to_str().unwrap(),
         ]);
         let hwnd = wait_for("the Island window to show", || {
             Some(island_window(&island.0)).filter(|h| visible(*h))
@@ -458,6 +465,7 @@ impl Rig {
             island,
             hwnd,
             log,
+            frames,
             dir,
         }
     }
@@ -496,6 +504,24 @@ impl Rig {
             .lines()
             .map(String::from)
             .collect()
+    }
+
+    /// Each morph so far, as the times (ms) of its frames: from the first frame that is
+    /// neither the Island nor the Player through the frame that lands.
+    fn morphs(&self) -> Vec<Vec<f64>> {
+        let (mut morphs, mut current) = (Vec::new(), Vec::new());
+        for line in std::fs::read_to_string(&self.frames).unwrap().lines() {
+            let mut fields = line.split(' ');
+            let t = fields.next().unwrap().parse::<f64>().unwrap() / 1000.0;
+            let morph: f32 = fields.next().unwrap().parse().unwrap();
+            if morph > 0.0 && morph < 1.0 {
+                current.push(t);
+            } else if !current.is_empty() {
+                current.push(t);
+                morphs.push(std::mem::take(&mut current));
+            }
+        }
+        morphs
     }
 
     fn expect_log(&self, what: &str, n: usize) {
@@ -676,4 +702,54 @@ fn a_session_with_no_length_still_opens_a_player_and_its_seek_bar_is_inert() {
         ((r.width, r.height) == (px(420.0), px(33.0))).then_some(())
     });
     quit(island, hwnd);
+}
+
+#[test]
+fn the_player_grows_and_shrinks_at_the_display_refresh_not_the_timer_tick() {
+    let _desktop = desktop();
+    let rig = Rig::start("pacing");
+    let _other = OtherApp::open(100, 400);
+    rig.open();
+    press_escape();
+    rig.wait_closed();
+    std::thread::sleep(Duration::from_millis(200));
+
+    let morphs = rig.morphs();
+    assert_eq!(morphs.len(), 2, "one open and one close: {morphs:?}");
+    let mut gaps: Vec<f64> = morphs
+        .iter()
+        .flat_map(|m| m.windows(2).map(|w| w[1] - w[0]))
+        .collect();
+    gaps.sort_by(f64::total_cmp);
+    let median = gaps[gaps.len() / 2];
+    // One frame per refresh. WM_TIMER's 15.6 ms tick gave ~12 frames per morph, 26 ms
+    // apart, on any display. The margins are for a slow CI machine.
+    let refresh = refresh_period_ms();
+    let fewest = (0.75 * player::MORPH.as_secs_f64() * 1000.0 / refresh) as usize;
+    for m in &morphs {
+        assert!(
+            m.len() >= fewest,
+            "{} frames in a 280 ms morph, refresh {refresh:.1} ms: {m:?}",
+            m.len()
+        );
+    }
+    assert!(
+        median <= refresh * 1.25,
+        "median frame gap {median:.1} ms, refresh {refresh:.1} ms: {gaps:?}"
+    );
+    rig.quit();
+}
+
+/// The primary display's refresh period as DWM composes it; 60 Hz if DWM will not say.
+fn refresh_period_ms() -> f64 {
+    use windows::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
+    let mut info = DWM_TIMING_INFO {
+        cbSize: size_of::<DWM_TIMING_INFO>() as u32,
+        ..Default::default()
+    };
+    let rate = unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut info) }
+        .ok()
+        .filter(|_| info.rateRefresh.uiNumerator > 0 && info.rateRefresh.uiDenominator > 0)
+        .map(|_| info.rateRefresh.uiNumerator as f64 / info.rateRefresh.uiDenominator as f64);
+    1000.0 / rate.unwrap_or(60.0)
 }
