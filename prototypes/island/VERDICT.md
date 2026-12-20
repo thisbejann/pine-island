@@ -9,4 +9,6 @@ Lyric style: **Line**, the whole current line in rose (karaoke sweep rejected).
 
 Defaults: nothing playing hides the island completely; paused dims it; volume, weather and clock as in scheme v1.
 
-Still open: the tray layout.
+Tray: collapsed into a single ⋯ pill that opens a grid of every tray icon.
+
+Design scheme is complete; next step is /grill-with-docs.
