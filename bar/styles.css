@@ -7,7 +7,7 @@
   padding: 0;
   margin: 0;
   font-family: "JetBrainsMono NF", "JetBrainsMono Nerd Font", "JetBrains Mono";
-  font-size: 13px;
+  font-size: 14px;
   color: #e0def4;
 }
 
@@ -79,7 +79,8 @@
 }
 
 /* ---------- status pill: volume, weather, notifications ---------- */
-.grouper {
+.grouper,
+.status {
   background-color: #302d47;
   border-radius: 6px;
   margin: 0 4px;
@@ -253,7 +254,7 @@
   padding: 10px;
 }
 .clock-popup.calendar .calendar-table {
-  background-color: transparent;
+  background-color: #191724;
   color: #908caa;
   gridline-color: transparent;
   selection-background-color: #ebbcba;

@@ -168,7 +168,15 @@ if (-not $key) {
 # ---------------------------------------------------------------- backup
 $backup = $null
 $hasUserContent = $false
-foreach ($f in $todo) { if (Test-Path -LiteralPath (Join-Path $ConfigDir $f)) { $hasUserContent = $true } }
+# A file that is byte-for-byte the repo's own (a hard link that git or an editor broke) holds nothing to lose.
+foreach ($f in $todo) {
+  $cur = Join-Path $ConfigDir $f
+  if (Test-Path -LiteralPath $cur) {
+    $same = $false
+    try { $same = [Convert]::ToBase64String([IO.File]::ReadAllBytes($cur)) -eq [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $SourceDir $f))) } catch { }
+    if (-not $same) { $hasUserContent = $true }
+  }
+}
 if ($hasUserContent) {
   $backup = New-BackupPath $ConfigDir
   Copy-Item -LiteralPath $ConfigDir -Destination $backup -Recurse -Force

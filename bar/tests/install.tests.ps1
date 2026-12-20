@@ -243,6 +243,17 @@ Test 'hard-link fallback is idempotent' {
   Ok ((Run-Install $c 'HardLink').Out -match 'Already installed') 'recognised as installed'
 }
 
+Test 'a hard link broken by git or an editor is healed without a pointless backup' {
+  $c = Join-Path (New-Case 'broken') 'yasb'; Seed-Config $c
+  Run-Install $c 'HardLink' | Out-Null
+  # Replace the linked file with an identical independent copy, as a git checkout would.
+  $bytes = [IO.File]::ReadAllBytes("$c\config.yaml"); Remove-Item "$c\config.yaml" -Force; [IO.File]::WriteAllBytes("$c\config.yaml", $bytes)
+  Ok (-not (Is-Linked "$c\config.yaml" $SrcCfg)) 'link is broken'
+  $r = Run-Install $c 'HardLink'
+  Ok ($r.Code -eq 0 -and (Is-Linked "$c\config.yaml" $SrcCfg)) 'link restored'
+  Ok ((Backups $c).Count -eq 1) 'no extra backup of an identical copy'
+}
+
 Test 'repo holds no secret' {
   $tracked = & git -C $Repo ls-files --cached --others --exclude-standard
   $hits = @()
