@@ -7,7 +7,7 @@
 //!   instead of the network, and `--fake-log` records the controls the Player sent it.
 //! - `--redraw-ms` redraws the view every N ms, a worst case for `tools/measure-island.ps1`.
 //! - `--frame-log` appends a line per drawn frame: microseconds since start, the morph,
-//!   and how long the draw took, so tests and `tools/measure-morph.ps1` can see frame pacing.
+//!   and how long the draw took, so a test can see the morph's frame pacing.
 #![windows_subsystem = "windows"]
 
 mod fake;
@@ -332,7 +332,8 @@ fn main() -> Result<()> {
         let mut wheel = 0i32;
         let mut msg = MSG::default();
         'run: loop {
-            // The wake-up comes first, so a burst of messages never delays a frame.
+            // One message per pass, with the wake-up checked first, so a burst of messages
+            // cannot hold back a frame.
             let woke = MsgWaitForMultipleObjectsEx(
                 Some(&[app.pacer.handle()]),
                 INFINITE,
@@ -343,7 +344,7 @@ fn main() -> Result<()> {
                 let commands = app.island.tick();
                 app.dispatch(commands);
             }
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
                     break 'run;
                 }
