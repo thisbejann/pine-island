@@ -1,58 +1,108 @@
 //! Runs lookups on their own threads and pushes the answers back into the Feed.
+//!
+//! Only the newest request matters: an older one that has not started is answered
+//! "failed" without touching the network (the Island has moved on and ignores it), and
+//! when every thread is busy the newest request waits for a free one.
 
 use island_core::{Event, Feed, LookupRequest, LyricsOutcome, LyricsSource};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
-/// Lookups allowed to run at once. A skipped-through playlist asks for many; the ones
-/// over the cap are answered "failed", which for a track already left behind is moot.
+/// Lookups allowed to run at once: a few stuck on a dead network must not eat the machine.
 const MAX_IN_FLIGHT: usize = 4;
 
-pub struct Worker {
+#[derive(Default)]
+struct Slots {
+    running: usize,
+    /// The newest request, waiting for a thread to free up.
+    waiting: Option<(u64, LookupRequest)>,
+}
+
+struct Shared {
     source: Arc<dyn LyricsSource>,
     feed: Feed,
-    in_flight: Arc<AtomicUsize>,
+    /// Number of the newest request.
+    newest: AtomicU64,
+    slots: Mutex<Slots>,
+}
+
+impl Shared {
+    fn answer(&self, request: &LookupRequest, outcome: LyricsOutcome) {
+        self.feed.push(Event::Lyrics {
+            key: request.key.clone(),
+            outcome,
+        });
+    }
+
+    fn slots(&self) -> std::sync::MutexGuard<'_, Slots> {
+        self.slots.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Runs `request`, then whatever is waiting, on the calling thread.
+    fn run(&self, mut number: u64, mut request: LookupRequest) {
+        loop {
+            let outcome = if number == self.newest.load(Ordering::SeqCst) {
+                // A panicking source must not take the Island down with it.
+                catch_unwind(AssertUnwindSafe(|| self.source.fetch(&request)))
+                    .unwrap_or(LyricsOutcome::Failed)
+            } else {
+                LyricsOutcome::Failed
+            };
+            self.answer(&request, outcome);
+            let mut slots = self.slots();
+            match slots.waiting.take() {
+                Some((n, r)) => (number, request) = (n, r),
+                None => {
+                    slots.running -= 1;
+                    return;
+                }
+            }
+        }
+    }
+}
+
+pub struct Worker {
+    shared: Arc<Shared>,
+    issued: AtomicU64,
 }
 
 impl Worker {
     pub fn new(source: Arc<dyn LyricsSource>, feed: Feed) -> Worker {
         Worker {
-            source,
-            feed,
-            in_flight: Arc::default(),
+            shared: Arc::new(Shared {
+                source,
+                feed,
+                newest: AtomicU64::new(0),
+                slots: Mutex::default(),
+            }),
+            issued: AtomicU64::new(0),
         }
     }
 
     /// Starts one lookup; its answer arrives as an [`Event::Lyrics`]. Never blocks.
     pub fn lookup(&self, request: LookupRequest) {
-        let answer = {
-            let (feed, key) = (self.feed.clone(), request.key.clone());
-            move |outcome| {
-                feed.push(Event::Lyrics {
-                    key: key.clone(),
-                    outcome,
-                })
+        let number = self.issued.fetch_add(1, Ordering::SeqCst) + 1;
+        self.shared.newest.store(number, Ordering::SeqCst);
+        let mut slots = self.shared.slots();
+        if slots.running >= MAX_IN_FLIGHT {
+            // Every thread is busy: this one waits, and the one it replaces is moot.
+            if let Some((_, old)) = slots.waiting.replace((number, request)) {
+                drop(slots);
+                self.shared.answer(&old, LyricsOutcome::Failed);
             }
-        };
-        if self.in_flight.fetch_add(1, Ordering::SeqCst) >= MAX_IN_FLIGHT {
-            self.in_flight.fetch_sub(1, Ordering::SeqCst);
-            return answer(LyricsOutcome::Failed);
+            return;
         }
-        let (source, in_flight) = (self.source.clone(), self.in_flight.clone());
-        let thread_answer = answer.clone();
-        let spawned = std::thread::Builder::new()
-            .name("lyrics".into())
-            .spawn(move || {
-                // A panicking source must not take the Island down with it.
-                let outcome = catch_unwind(AssertUnwindSafe(|| source.fetch(&request)))
-                    .unwrap_or(LyricsOutcome::Failed);
-                in_flight.fetch_sub(1, Ordering::SeqCst);
-                thread_answer(outcome);
-            });
+        slots.running += 1;
+        drop(slots);
+        let shared = self.shared.clone();
+        let spawned = std::thread::Builder::new().name("lyrics".into()).spawn({
+            let request = request.clone();
+            move || shared.run(number, request)
+        });
         if spawned.is_err() {
-            self.in_flight.fetch_sub(1, Ordering::SeqCst);
-            answer(LyricsOutcome::Failed);
+            self.shared.slots().running -= 1;
+            self.shared.answer(&request, LyricsOutcome::Failed);
         }
     }
 }

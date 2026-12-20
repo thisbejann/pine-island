@@ -276,6 +276,12 @@ impl Island {
 
     fn run(&mut self, events: impl IntoIterator<Item = Event>) -> Vec<Command> {
         let before = self.view.clone();
+        // A clock that went backwards must not freeze the song until it catches up:
+        // start the position clock over from the reading we have now.
+        let now = self.clock.now();
+        if let Some(t) = self.session.as_mut().and_then(|s| s.timeline.as_mut()) {
+            t.at = t.at.min(now);
+        }
         for event in events {
             self.apply(event);
         }
@@ -453,7 +459,11 @@ fn sync_lookup(s: &mut Session, lookups: &mut Vec<LookupRequest>) {
     if let (Some(key), true) = (want, s.playback != Playback::Stopped) {
         lookups.push(LookupRequest {
             key: key.clone(),
-            album: s.album.as_deref().map(clean_title).filter(|a| !a.is_empty()),
+            album: s
+                .album
+                .as_deref()
+                .map(clean_title)
+                .filter(|a| !a.is_empty()),
         });
         s.lyrics = LyricState::Pending(key);
     }

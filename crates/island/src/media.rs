@@ -71,6 +71,14 @@ fn wait(rx: &Receiver<()>) -> bool {
     true
 }
 
+/// What a session says about its current track.
+struct Props {
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+    cover: Option<Cover>,
+}
+
 struct Attached {
     session: GlobalSystemMediaTransportControlsSession,
     properties_token: i64,
@@ -106,13 +114,13 @@ impl Adapter {
                 .unwrap_or_default(),
         );
         self.feed.push(Event::SessionChanged(Some(id.clone())));
-        if let Some((title, artist, album, cover)) = self.properties(&session) {
+        if let Some(p) = self.properties(&session) {
             self.feed.push(Event::Properties {
                 session: id.clone(),
-                title,
-                artist,
-                album,
-                cover,
+                title: p.title,
+                artist: p.artist,
+                album: p.album,
+                cover: p.cover,
             });
         }
         let state = playback(&session);
@@ -180,10 +188,7 @@ impl Adapter {
         }
     }
 
-    fn properties(
-        &mut self,
-        session: &GlobalSystemMediaTransportControlsSession,
-    ) -> Option<(Option<String>, Option<String>, Option<String>, Option<Cover>)> {
+    fn properties(&mut self, session: &GlobalSystemMediaTransportControlsSession) -> Option<Props> {
         let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
         let title = props.Title().ok().map(|s| s.to_string());
         let artist = props.Artist().ok().map(|s| s.to_string());
@@ -199,7 +204,12 @@ impl Adapter {
             self.cover = props.Thumbnail().ok().and_then(|t| decode(&t));
             self.cover_key = Some(key);
         }
-        Some((title, artist, album, self.cover.clone()))
+        Some(Props {
+            title,
+            artist,
+            album,
+            cover: self.cover.clone(),
+        })
     }
 }
 
@@ -226,7 +236,9 @@ fn timeline(
     state: Playback,
 ) -> Option<(Duration, Option<Duration>, f64)> {
     let t = session.GetTimelineProperties().ok()?;
-    let ticks = |span: windows::Foundation::TimeSpan| Duration::from_nanos(span.Duration.max(0) as u64 * 100);
+    let ticks = |span: windows::Foundation::TimeSpan| {
+        Duration::from_nanos(span.Duration.max(0) as u64 * 100)
+    };
     let start = t.StartTime().ok().map(ticks).unwrap_or_default();
     let end = t.EndTime().ok().map(ticks).unwrap_or_default();
     let duration = end.checked_sub(start).filter(|d| !d.is_zero());

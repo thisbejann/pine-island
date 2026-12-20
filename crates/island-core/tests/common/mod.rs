@@ -145,7 +145,8 @@ impl FakeMedia {
 }
 
 /// A 200-second track with four lines: 10 s, 20 s, 30 s and a gap at 40 s.
-pub const LRC: &str = "[ar:Someone]\n[00:10.00]First line\n[00:20.50]Second line\n[00:30.00]Third line\n[00:40.00]\n";
+pub const LRC: &str =
+    "[ar:Someone]\n[00:10.00]First line\n[00:20.50]Second line\n[00:30.00]Third line\n[00:40.00]\n";
 
 pub fn key(title: &str, artist: &str, secs: u32) -> TrackKey {
     TrackKey {
@@ -163,7 +164,9 @@ impl Harness {
         let commands = self.pump();
         let k = key("Song", "Artist", 200);
         assert!(
-            commands.iter().any(|c| matches!(c, Command::Lookup(r) if r.key == k)),
+            commands
+                .iter()
+                .any(|c| matches!(c, Command::Lookup(r) if r.key == k)),
             "{commands:?}"
         );
         self.media.lyrics(&k, LyricsOutcome::Found(lrc.into()));

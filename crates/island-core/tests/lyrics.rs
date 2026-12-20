@@ -20,8 +20,10 @@ fn the_line_advances_as_time_passes_and_wakes_at_each_boundary() {
     assert!(matches!(&commands[1], Command::Lookup(r) if r.key == key("Song", "Artist", 200)));
     assert_eq!(h.text(), "Song — Artist", "no lyrics yet");
 
-    h.media
-        .lyrics(&key("Song", "Artist", 200), LyricsOutcome::Found(LRC.into()));
+    h.media.lyrics(
+        &key("Song", "Artist", 200),
+        LyricsOutcome::Found(LRC.into()),
+    );
     assert_eq!(h.pump(), [wake(10_000)]);
     assert_eq!(h.text(), "Song — Artist", "before the first line");
 
@@ -160,7 +162,8 @@ fn a_lookup_is_asked_once_per_track_however_often_the_player_repeats_itself() {
     h.media.timeline("app", ms(0), Some(secs(200)), 1.0);
     h.pump();
     for _ in 0..5 {
-        h.media.props("app", Some("Song"), Some("Artist"), Some(cover(64)));
+        h.media
+            .props("app", Some("Song"), Some("Artist"), Some(cover(64)));
         h.media.timeline("app", ms(0), Some(ms(200_900)), 1.0);
         h.media.state("app", Playback::Playing);
         let commands = h.pump();
@@ -203,7 +206,9 @@ fn a_new_track_drops_the_old_lyrics_at_once_and_asks_for_its_own() {
     let commands = h.pump();
     assert!(commands.contains(&Command::Redraw));
     assert!(commands.contains(&Command::Sleep));
-    assert!(matches!(commands.last(), Some(Command::Lookup(r)) if r.key == key("Next", "Other", 180)));
+    assert!(
+        matches!(commands.last(), Some(Command::Lookup(r)) if r.key == key("Next", "Other", 180))
+    );
     assert_eq!(h.text(), "Next — Other");
 }
 
@@ -217,13 +222,15 @@ fn an_answer_for_the_previous_track_is_never_shown() {
     h.media.timeline("app", ms(0), Some(secs(100)), 1.0);
     h.pump();
     // Old's lookup finishes late.
-    h.media.lyrics(&key("Old", "A", 200), LyricsOutcome::Found(LRC.into()));
+    h.media
+        .lyrics(&key("Old", "A", 200), LyricsOutcome::Found(LRC.into()));
     h.pump();
     h.clock.advance(secs(15));
     h.island.tick();
     assert_eq!(h.text(), "New — B");
     // ... and New's own answer is taken.
-    h.media.lyrics(&key("New", "B", 100), LyricsOutcome::Found(LRC.into()));
+    h.media
+        .lyrics(&key("New", "B", 100), LyricsOutcome::Found(LRC.into()));
     h.pump();
     assert_eq!(h.text(), "First line");
 }

@@ -38,7 +38,10 @@ fn the_exact_match_is_preferred_and_the_lyric_line_follows_the_song() {
     let stub = stub_with(
         Some(record(SONG, "Rick Astley", 213.0, Some(LRC))),
         // The search would answer something else; it must not even be asked.
-        format!("[{}]", record("Other", "Other", 213.0, Some("[00:01.00]wrong"))),
+        format!(
+            "[{}]",
+            record("Other", "Other", 213.0, Some("[00:01.00]wrong"))
+        ),
     );
     let cache = TempDir::new();
     let mut rig = Rig::new(&stub.url, cache.0.clone());
@@ -50,7 +53,10 @@ fn the_exact_match_is_preferred_and_the_lyric_line_follows_the_song() {
         ms(0),
     );
     assert!(rig.pump().iter().any(|c| matches!(c, Command::Lookup(_))));
-    assert_eq!(rig.text(), "Never Gonna Give You Up (Official Video) [4K] — Rick Astley - Topic");
+    assert_eq!(
+        rig.text(),
+        "Never Gonna Give You Up (Official Video) [4K] — Rick Astley - Topic"
+    );
     rig.settle(secs(5));
 
     // One exact request: cleaned names, album, rounded duration, and who we are.
@@ -59,7 +65,10 @@ fn the_exact_match_is_preferred_and_the_lyric_line_follows_the_song() {
     assert_eq!(requests[0].path, "/api/get");
     assert_eq!(requests[0].query["track_name"], SONG);
     assert_eq!(requests[0].query["artist_name"], "Rick Astley");
-    assert_eq!(requests[0].query["album_name"], "Whenever You Need Somebody");
+    assert_eq!(
+        requests[0].query["album_name"],
+        "Whenever You Need Somebody"
+    );
     assert_eq!(requests[0].query["duration"], "213");
     assert_eq!(requests[0].user_agent, "pine-island/test");
 
@@ -84,7 +93,11 @@ fn search_takes_the_closest_duration_within_two_seconds() {
     let mut rig = Rig::new(&stub.url, cache.0.clone());
     rig.start("Song", "Artist", None, 200.0, ms(0));
     rig.settle(secs(5));
-    assert_eq!(count(&stub, "/api/get"), 1, "the exact match was tried first");
+    assert_eq!(
+        count(&stub, "/api/get"),
+        1,
+        "the exact match was tried first"
+    );
     assert!(count(&stub, "/api/search") >= 1);
     assert_eq!(after(&mut rig, secs(10)), "closest");
 }
@@ -130,7 +143,10 @@ fn a_video_title_with_the_artist_in_it_is_found_through_the_split() {
 
 #[test]
 fn a_cache_hit_skips_the_fetch_even_after_a_restart() {
-    let stub = stub_with(Some(record("Song", "Artist", 200.0, Some(LRC))), "[]".into());
+    let stub = stub_with(
+        Some(record("Song", "Artist", 200.0, Some(LRC))),
+        "[]".into(),
+    );
     let cache = TempDir::new();
     {
         let mut rig = Rig::new(&stub.url, cache.0.clone());
@@ -200,7 +216,10 @@ fn a_failed_lookup_shows_title_and_artist_and_is_not_remembered() {
 
 #[test]
 fn without_a_track_length_there_is_no_lookup() {
-    let stub = stub_with(Some(record("Song", "Artist", 200.0, Some(LRC))), "[]".into());
+    let stub = stub_with(
+        Some(record("Song", "Artist", 200.0, Some(LRC))),
+        "[]".into(),
+    );
     let cache = TempDir::new();
     let mut rig = Rig::new(&stub.url, cache.0.clone());
     rig.start("Song", "Artist", None, 200.0, ms(0));

@@ -25,16 +25,13 @@ impl<S: LyricsSource> Cached<S> {
         Self::with_clock(inner, dir, Arc::new(unix_now))
     }
 
-    pub fn with_clock(
-        inner: S,
-        dir: PathBuf,
-        now: Arc<dyn Fn() -> u64 + Send + Sync>,
-    ) -> Self {
+    pub fn with_clock(inner: S, dir: PathBuf, now: Arc<dyn Fn() -> u64 + Send + Sync>) -> Self {
         Cached { inner, dir, now }
     }
 
     fn path(&self, key: &TrackKey) -> PathBuf {
-        self.dir.join(format!("{:016x}.json", fnv1a(&identity(key))))
+        self.dir
+            .join(format!("{:016x}.json", fnv1a(&identity(key))))
     }
 
     fn load(&self, key: &TrackKey) -> Option<LyricsOutcome> {

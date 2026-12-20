@@ -6,5 +6,5 @@ mod lrclib;
 mod worker;
 
 pub use cache::Cached;
-pub use lrclib::{LrcLib, Limits};
+pub use lrclib::{Limits, LrcLib};
 pub use worker::Worker;

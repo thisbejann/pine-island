@@ -150,11 +150,28 @@ fn lyric_text(raw: &str) -> String {
 
 /// Words that mark a segment as noise by themselves.
 const ANCHOR_WORDS: &[&str] = &[
-    "official", "video", "audio", "lyric", "lyrics", "lyrical", "visualizer", "visualiser", "hd",
-    "hq", "4k", "8k", "1080p", "720p", "mv", "m/v", "videoclip",
+    "official",
+    "video",
+    "audio",
+    "lyric",
+    "lyrics",
+    "lyrical",
+    "visualizer",
+    "visualiser",
+    "hd",
+    "hq",
+    "4k",
+    "8k",
+    "1080p",
+    "720p",
+    "mv",
+    "m/v",
+    "videoclip",
 ];
 /// Words that are noise only beside an anchor: "Only" alone is a song title.
-const FILLER_WORDS: &[&str] = &["music", "clip", "song", "with", "w/", "only", "explicit", "full"];
+const FILLER_WORDS: &[&str] = &[
+    "music", "clip", "song", "with", "w/", "only", "explicit", "full",
+];
 
 /// True when every word is noise and at least one is an anchor.
 fn is_noise(text: &str) -> bool {

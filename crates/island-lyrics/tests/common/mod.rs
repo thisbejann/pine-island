@@ -389,7 +389,9 @@ impl Rig {
 
     /// Lookups answered so far: every wake that was not one of our own pushes.
     fn answers(&self) -> usize {
-        self.wakes.load(Ordering::SeqCst).saturating_sub(self.pushed)
+        self.wakes
+            .load(Ordering::SeqCst)
+            .saturating_sub(self.pushed)
     }
 
     pub fn text(&self) -> &str {
