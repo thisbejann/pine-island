@@ -259,7 +259,7 @@ Test 'paths with spaces, run from another working directory' {
 Test 'a relative ConfigDir resolves against the PowerShell location' {
   $base = New-Case 'relative'; $c = Join-Path $base 'yasb'; Seed-Config $c
   # Set-Location moves PowerShell's location but not the process folder, as in an open session after cd.
-  $cmd = "Set-Location -LiteralPath '$base'; & '$Install' -ConfigDir '.\yasb' -LinkType $Mode; exit `$LASTEXITCODE"
+  $cmd = "Set-Location -LiteralPath '$base'; & '$Install' -ConfigDir '.\yasb' -LinkType $Mode -SkipIsland; exit `$LASTEXITCODE"
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = 'powershell.exe'; $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -Command `"$cmd`""
   $psi.WorkingDirectory = $Root; $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
