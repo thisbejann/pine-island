@@ -1,7 +1,7 @@
 """Drift check: the Bar geometry in the YASB config must match the Island app's constants.
 
 The Rust constants (crates/island-core/src/lib.rs, `mod bar`) are the source of truth: the
-top offset, the pill height and the reserved height the Solid strip covers. This fails when
+top offset, the pill height, the bottom gap and the reserved height the Solid strip covers. This fails when
 bar/config.yaml or bar/styles.css says otherwise.
 
 Run: python bar/tests/check_geometry.py [--config FILE] [--css FILE] [--rust FILE]   (needs PyYAML)
@@ -43,18 +43,18 @@ def rust_const(src, name):
 
 
 rust = Path(args.rust).read_text(encoding="utf-8")
-TOP, HEIGHT, RESERVED = (rust_const(rust, n) for n in ("TOP", "HEIGHT", "RESERVED_HEIGHT"))
+TOP, HEIGHT, BOTTOM, RESERVED = (rust_const(rust, n) for n in ("TOP", "HEIGHT", "BOTTOM", "RESERVED_HEIGHT"))
 cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
 css = Path(args.css).read_text(encoding="utf-8")
 bar = cfg["bars"]["primary-bar"]
 pad = bar["padding"]
 
-print(f"Island app: top {TOP:g}, height {HEIGHT:g}, reserved {RESERVED:g}")
-check(RESERVED == TOP + HEIGHT, "reserved height is the top offset plus the height")
+print(f"Island app: top {TOP:g}, height {HEIGHT:g}, bottom {BOTTOM:g}, reserved {RESERVED:g}")
+check(RESERVED == TOP + HEIGHT + BOTTOM, "reserved height is the top offset plus the height plus the bottom gap")
 print("config")
 check(pad["top"] == TOP, f"padding.top is the top offset ({pad['top']} vs {TOP:g})")
 check(bar["dimensions"]["height"] == HEIGHT, f"dimensions.height is the pill height ({bar['dimensions']['height']} vs {HEIGHT:g})")
-check(pad.get("bottom", 0) == 0, "no padding.bottom, so nothing is reserved below the pills")
+check(pad.get("bottom", 0) == BOTTOM, f"padding.bottom is the bottom gap ({pad.get('bottom', 0)} vs {BOTTOM:g})")
 check(pad["top"] + bar["dimensions"]["height"] + pad.get("bottom", 0) == RESERVED,
       f"the Bar reserves {RESERVED:g} px at the top ({pad['top']} + {bar['dimensions']['height']} + {pad.get('bottom', 0)})")
 check(bar["window_flags"]["windows_app_bar"] is True, "windows_app_bar reserves the area (a maximized window starts below it)")

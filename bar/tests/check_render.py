@@ -16,7 +16,7 @@ ap.add_argument("--weather", choices=("none", "shown", "any"), default="any",
                 help="none: no weather glyph or temperature may show (API over quota); shown: it must")
 args = ap.parse_args()
 
-TOP, HEIGHT = 10, 33  # crates/island-core/src/lib.rs, mod bar
+TOP, HEIGHT = 5, 33  # crates/island-core/src/lib.rs, mod bar
 PILL, HOVER, ROSE, GOLD, LAVENDER = (0x30, 0x2D, 0x47), (0x3A, 0x36, 0x55), (0xEB, 0xBC, 0xBA), (0xF6, 0xC1, 0x77), (0xE0, 0xDE, 0xF4)
 failures = []
 
