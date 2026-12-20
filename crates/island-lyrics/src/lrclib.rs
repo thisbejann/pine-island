@@ -257,7 +257,8 @@ impl Candidate {
             return None;
         }
         gaps.sort_unstable();
-        Some(gaps[gaps.len() / 2] <= SAME_TIMING)
+        // Half or more within: the lower middle of an even count.
+        Some(gaps[(gaps.len() - 1) / 2] <= SAME_TIMING)
     }
 }
 
