@@ -50,6 +50,11 @@ function Same-Path([string]$a, [string]$b) {
   [string]::Equals([IO.Path]::GetFullPath($a).TrimEnd('\'), [IO.Path]::GetFullPath($b).TrimEnd('\'), 'OrdinalIgnoreCase')
 }
 
+# True when anything sits at $Path, a dangling symlink included (Test-Path says no to those).
+function Test-Entry([string]$Path) {
+  try { [void][IO.File]::GetAttributes($Path); return $true } catch { return $false }
+}
+
 # True when $Path already is a link (symlink or hard link) to $Source.
 function Test-LinkedTo([string]$Path, [string]$Source) {
   if (-not (Test-Path -LiteralPath $Path)) { return $false }
@@ -236,18 +241,23 @@ foreach ($f in $Files) {
   if ($todo -contains $f) {
     # Move the old file aside, link, and put the old file back if linking fails: never leave the folder without a config.
     $aside = $null
-    if (Test-Path -LiteralPath $dst) {
-      (Get-Item -LiteralPath $dst -Force).IsReadOnly = $false
+    if (Test-Entry $dst) {
+      # [IO.File] calls act on a symlink itself, so a dangling one (repo moved) is moved aside too.
+      $attr = [IO.File]::GetAttributes($dst)
+      if ($attr -band [IO.FileAttributes]::ReadOnly) { [IO.File]::SetAttributes($dst, $attr -bxor [IO.FileAttributes]::ReadOnly) }
       $aside = "$dst.pine-old"
-      if (Test-Path -LiteralPath $aside) { Remove-Item -LiteralPath $aside -Force }
-      Move-Item -LiteralPath $dst -Destination $aside -Force
+      if (Test-Entry $aside) { [IO.File]::SetAttributes($aside, [IO.FileAttributes]::Normal); [IO.File]::Delete($aside) }
+      [IO.File]::Move($dst, $aside)
     }
     try { $used += New-FileLink $dst $src $LinkType }
     catch {
-      if ($aside) { Move-Item -LiteralPath $aside -Destination $dst -Force }
+      if ($aside) {
+        if (Test-Entry $dst) { [IO.File]::Delete($dst) }
+        [IO.File]::Move($aside, $dst)
+      }
       throw
     }
-    if ($aside) { Remove-Item -LiteralPath $aside -Force }
+    if ($aside) { [IO.File]::Delete($aside) }
   }
 }
 if ($todo.Count -eq 0) { Write-Host 'Already installed; nothing to do.' }

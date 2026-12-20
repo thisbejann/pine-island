@@ -210,6 +210,21 @@ Test 'existing symlink pointing somewhere else' {
   Ok ((Read $elsewhere) -match 'foreign') 'the foreign target itself is untouched'
 }
 
+Test 'a dangling symlink (repo moved or deleted) is replaced' {
+  if (-not $CanSymlink) { Write-Host '  skip (no symlinks here)'; return }
+  $c = Join-Path (New-Case 'dangling') 'yasb'; New-Item -ItemType Directory -Path $c | Out-Null
+  $gone = Join-Path $Root 'old repo\config.yaml'; New-Item -ItemType Directory -Path (Split-Path $gone) | Out-Null
+  [IO.File]::WriteAllText($gone, 'x'); New-Item -ItemType SymbolicLink -Path "$c\config.yaml" -Target $gone | Out-Null
+  Remove-Item -LiteralPath (Split-Path $gone) -Recurse -Force
+  [IO.File]::WriteAllText("$c\styles.css", '/* user css */')
+  $r = Run-Install $c 'Symlink'
+  Ok ($r.Code -eq 0) "exits 0 $(if ($r.Code) { $r.Out })"
+  Ok (Is-Linked "$c\config.yaml" $SrcCfg) 'config.yaml relinked to the repo'
+  Ok (-not (Test-Path "$c\config.yaml.pine-old")) 'no leftovers'
+  $r2 = Run-Install $c 'Symlink'
+  Ok ($r2.Out -match 'Already installed') 'then idempotent'
+}
+
 Test 'read-only config and stylesheet' {
   $c = Join-Path (New-Case 'readonly') 'yasb'; Seed-Config $c
   (Get-Item "$c\config.yaml").IsReadOnly = $true; (Get-Item "$c\styles.css").IsReadOnly = $true
