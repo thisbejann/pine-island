@@ -283,3 +283,397 @@ fn the_island_hides_for_a_fullscreen_app_and_returns_afterwards() {
     wait_for("the Island to return", || visible(hwnd).then_some(()));
     quit(island, hwnd);
 }
+
+// ---- the Player: real clicks and keys on the release binary ----
+
+use island_core::player;
+
+fn window_rect(hwnd: HWND) -> Rect {
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut r).unwrap() };
+    Rect {
+        x: r.left,
+        y: r.top,
+        width: r.right - r.left,
+        height: r.bottom - r.top,
+    }
+}
+
+fn px(dips: f32) -> i32 {
+    let (_, dpi) = primary_monitor();
+    (dips * scale(dpi)).round() as i32
+}
+
+/// A real left click at a screen point, through the input queue.
+fn click_at(x: i32, y: i32) {
+    let button = |flags| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    unsafe {
+        SetCursorPos(x, y).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        SendInput(
+            &[button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)],
+            size_of::<INPUT>() as i32,
+        );
+    }
+}
+
+/// A click on the point `(x, y)` DIPs of the Island window.
+fn click_in(hwnd: HWND, at: (f32, f32)) {
+    let r = window_rect(hwnd);
+    click_at(r.x + px(at.0), r.y + px(at.1));
+}
+
+fn press_escape() {
+    let key = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_ESCAPE,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    unsafe {
+        SendInput(
+            &[key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)],
+            size_of::<INPUT>() as i32,
+        );
+    }
+}
+
+/// An ordinary window with the focus, standing in for whatever app the user was in.
+struct OtherApp {
+    hwnd: isize,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl OtherApp {
+    /// At `(left, top)` of the monitor, 300 by 200 pixels.
+    fn open(left: i32, top: i32) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || unsafe {
+            let (monitor, _) = primary_monitor();
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("some other app"),
+                WS_POPUP | WS_VISIBLE,
+                monitor.x + left,
+                monitor.y + top,
+                300,
+                200,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            keybd_event(VK_MENU.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
+            keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+            let _ = SetForegroundWindow(hwnd);
+            tx.send(hwnd.0 as isize).unwrap();
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = DispatchMessageW(&msg);
+            }
+        });
+        let app = OtherApp {
+            hwnd: rx.recv().unwrap(),
+            thread: Some(thread),
+        };
+        wait_for("the other app to take the focus", || {
+            (unsafe { GetForegroundWindow() } == app.hwnd()).then_some(())
+        });
+        app
+    }
+
+    fn hwnd(&self) -> HWND {
+        HWND(self.hwnd as *mut _)
+    }
+
+    /// The middle of the window, in screen pixels.
+    fn centre(&self) -> (i32, i32) {
+        let r = window_rect(self.hwnd());
+        (r.x + r.width / 2, r.y + r.height / 2)
+    }
+}
+
+impl Drop for OtherApp {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.hwnd());
+            let _ = PostThreadMessageW(
+                GetWindowThreadProcessId(self.hwnd(), None),
+                WM_QUIT,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+const SONG_LRC: &str = "[00:10.00]First line\n[00:20.00]Second line\n[00:30.00]Third line\n";
+
+/// A scripted Island with lyrics, logging what the Player sends it.
+struct Rig {
+    island: KillOnDrop,
+    hwnd: HWND,
+    log: std::path::PathBuf,
+    dir: std::path::PathBuf,
+}
+
+impl Rig {
+    fn start(test: &str) -> Rig {
+        let dir = std::env::temp_dir().join(format!("pine-island-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (lrc, log) = (dir.join("song.lrc"), dir.join("log.txt"));
+        std::fs::write(&lrc, SONG_LRC).unwrap();
+        let island = launch(&[
+            "--fake-media",
+            "Teardrop|Massive Attack",
+            "--fake-duration",
+            "200",
+            "--fake-lyrics",
+            lrc.to_str().unwrap(),
+            "--fake-log",
+            log.to_str().unwrap(),
+        ]);
+        let hwnd = wait_for("the Island window to show", || {
+            Some(island_window(&island.0)).filter(|h| visible(*h))
+        });
+        Rig {
+            island,
+            hwnd,
+            log,
+            dir,
+        }
+    }
+
+    fn is_island_sized(&self) -> bool {
+        let r = window_rect(self.hwnd);
+        (r.width, r.height) == (px(420.0), px(33.0))
+    }
+
+    fn is_player_sized(&self) -> bool {
+        let r = window_rect(self.hwnd);
+        (r.width, r.height) == (px(player::WIDTH), px(player::HEIGHT))
+    }
+
+    /// Clicks the Island and waits until the Player has finished growing.
+    fn open(&self) {
+        let r = window_rect(self.hwnd);
+        click_at(r.x + r.width / 2, r.y + r.height / 2);
+        wait_for("the Player to grow", || {
+            self.is_player_sized().then_some(())
+        });
+        // The clock-based morph ends a frame or two after the last size change.
+        std::thread::sleep(Duration::from_millis(150));
+    }
+
+    fn wait_closed(&self) {
+        wait_for("the Player to shrink back", || {
+            self.is_island_sized().then_some(())
+        });
+    }
+
+    /// What the session was asked to do so far, oldest first.
+    fn log(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    fn expect_log(&self, what: &str, n: usize) {
+        wait_for(what, || (self.log().len() >= n).then_some(()));
+    }
+
+    fn quit(self) {
+        quit(self.island, self.hwnd);
+        let _ = std::fs::remove_dir_all(self.dir);
+    }
+}
+
+#[test]
+fn a_click_opens_the_player_and_esc_closes_it_without_taking_the_focus() {
+    let _desktop = desktop();
+    let rig = Rig::start("esc");
+    let other = OtherApp::open(100, 400);
+    assert!(rig.is_island_sized());
+
+    rig.open();
+    assert_eq!(
+        unsafe { GetForegroundWindow() },
+        other.hwnd(),
+        "opening the Player must not take the focus"
+    );
+    let r = window_rect(rig.hwnd);
+    let (monitor, _) = primary_monitor();
+    assert!(
+        (r.x * 2 + r.width - (monitor.x * 2 + monitor.width)).abs() <= 1,
+        "the Player grows from the Island's centre: {r:?}"
+    );
+    assert_eq!(r.y, monitor.y + px(10.0), "{r:?}");
+
+    press_escape();
+    rig.wait_closed();
+    assert_eq!(
+        unsafe { GetForegroundWindow() },
+        other.hwnd(),
+        "the app the user was in still has the focus"
+    );
+    // The Island opens again, and this time an outside click closes it.
+    rig.open();
+    let (x, y) = other.centre();
+    click_at(x, y);
+    rig.wait_closed();
+    assert_eq!(unsafe { GetForegroundWindow() }, other.hwnd());
+    drop(other);
+    rig.quit();
+}
+
+#[test]
+fn the_seek_bar_lyric_lines_and_controls_reach_the_session() {
+    let _desktop = desktop();
+    let rig = Rig::start("controls");
+    let _other = OtherApp::open(100, 400);
+    rig.open();
+
+    // The seek bar: the middle of a 200 s track.
+    let bar = (
+        player::SEEK_TRACK.x + player::SEEK_TRACK.w / 2.0,
+        player::SEEK_HIT.centre().1,
+    );
+    click_in(rig.hwnd, bar);
+    rig.expect_log("the seek", 1);
+    let logged = rig.log();
+    let sought: f64 = logged[0].strip_prefix("seek ").unwrap().parse().unwrap();
+    assert!((sought - 100.0).abs() < 1.5, "{logged:?}");
+
+    // A lyric line: the fake session is now at ~100 s, so the lines are all past. The list
+    // is centred on the last one ("Third line") with the earlier ones above it.
+    click_in(
+        rig.hwnd,
+        player::lyric_row(player::CURRENT_ROW - 1).centre(),
+    );
+    rig.expect_log("the lyric seek", 2);
+    assert_eq!(rig.log()[1], "seek 20.000", "{:?}", rig.log());
+    // Now at 20 s: "Second line" is current and "First line" is the row above it.
+    click_in(
+        rig.hwnd,
+        player::lyric_row(player::CURRENT_ROW - 1).centre(),
+    );
+    rig.expect_log("the second lyric seek", 3);
+    assert_eq!(rig.log()[2], "seek 10.000", "{:?}", rig.log());
+
+    click_in(rig.hwnd, player::PLAY_PAUSE.centre());
+    click_in(rig.hwnd, player::NEXT.centre());
+    click_in(rig.hwnd, player::PREVIOUS.centre());
+    rig.expect_log("the controls", 6);
+    assert_eq!(rig.log()[3..], ["playpause", "next", "previous"]);
+
+    // A click that lands on nothing sends nothing, and the Player stays open.
+    click_in(rig.hwnd, (player::WIDTH / 2.0, player::TITLE.y + 1.0));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(rig.log().len(), 6);
+    assert!(rig.is_player_sized());
+    rig.quit();
+}
+
+#[test]
+fn clicks_while_the_player_is_still_growing_press_nothing() {
+    let _desktop = desktop();
+    let rig = Rig::start("rapid");
+    let _other = OtherApp::open(100, 400);
+    let r = window_rect(rig.hwnd);
+    let centre = (r.x + r.width / 2, r.y + r.height / 2);
+    // Three quick clicks on the Island, then wait for it to settle.
+    for _ in 0..3 {
+        click_at(centre.0, centre.1);
+    }
+    wait_for("the Player to grow", || rig.is_player_sized().then_some(()));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        rig.is_player_sized(),
+        "three clicks open it once, they do not toggle"
+    );
+    assert!(
+        rig.log().iter().all(|l| l.starts_with("seek")),
+        "{:?}",
+        rig.log()
+    );
+    press_escape();
+    rig.wait_closed();
+    rig.quit();
+}
+
+#[test]
+fn a_fullscreen_app_closes_the_player_and_the_island_returns_small() {
+    let _desktop = desktop();
+    let rig = Rig::start("fullscreen");
+    rig.open();
+    let app = FullscreenApp::open();
+    wait_for("the Island to hide", || (!visible(rig.hwnd)).then_some(()));
+    drop(app);
+    wait_for("the Island to return", || visible(rig.hwnd).then_some(()));
+    assert!(rig.is_island_sized(), "{:?}", window_rect(rig.hwnd));
+    rig.quit();
+}
+
+#[test]
+fn esc_with_the_player_closed_leaves_the_island_alone() {
+    let _desktop = desktop();
+    let rig = Rig::start("esc-closed");
+    let _other = OtherApp::open(100, 400);
+    // With the Player closed no hook is installed, so Esc is the app's alone. The
+    // Island must not react to it, and stays as it was.
+    press_escape();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(rig.is_island_sized());
+    assert!(visible(rig.hwnd));
+    rig.quit();
+}
+
+#[test]
+fn a_session_with_no_length_still_opens_a_player_and_its_seek_bar_is_inert() {
+    let _desktop = desktop();
+    let island = launch(&["--fake-media", "Teardrop|Massive Attack"]);
+    let hwnd = wait_for("the Island window to show", || {
+        Some(island_window(&island.0)).filter(|h| visible(*h))
+    });
+    let _other = OtherApp::open(100, 400);
+    let r = window_rect(hwnd);
+    click_at(r.x + r.width / 2, r.y + r.height / 2);
+    wait_for("the Player to grow", || {
+        let r = window_rect(hwnd);
+        ((r.width, r.height) == (px(player::WIDTH), px(player::HEIGHT))).then_some(())
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    click_in(
+        hwnd,
+        (player::SEEK_TRACK.x + 50.0, player::SEEK_HIT.centre().1),
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    let r = window_rect(hwnd);
+    assert_eq!((r.width, r.height), (px(player::WIDTH), px(player::HEIGHT)));
+    press_escape();
+    wait_for("the Player to shrink back", || {
+        let r = window_rect(hwnd);
+        ((r.width, r.height) == (px(420.0), px(33.0))).then_some(())
+    });
+    quit(island, hwnd);
+}
