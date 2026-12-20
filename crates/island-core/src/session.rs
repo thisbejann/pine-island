@@ -4,8 +4,10 @@
 //! [`Island::pump`] drains it and says what the window must do next. This is the
 //! project's single test seam: tests push the same events a real source would.
 
+use crate::player::{self, Hit, LyricRow, PlayerLyrics, PlayerView, RowState};
 use crate::{
     clean_artist, clean_title, Clock, LookupRequest, Lyrics, LyricsOutcome, SystemClock, TrackKey,
+    MAX_LRC_BYTES,
 };
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -92,6 +94,15 @@ pub enum Event {
     },
     /// A fullscreen app has (or no longer has) focus.
     Fullscreen(bool),
+    /// A left click on the window, `x` and `y` in DIPs from its top-left corner. On the
+    /// Island it opens the Player; on the open Player it hits whatever is there.
+    Click { x: f32, y: f32 },
+    /// A click somewhere else on the desktop while the Player is open.
+    OutsideClick,
+    /// Esc, while the Player is open.
+    Escape,
+    /// The wheel over the Player: `rows` lines down (negative: up).
+    Scroll { rows: i32 },
 }
 
 /// What the window must do after events were applied.
@@ -110,6 +121,11 @@ pub enum Command {
     /// Fetch lyrics for this track from the lyrics source and push the answer back as
     /// [`Event::Lyrics`]. Asked once per track.
     Lookup(LookupRequest),
+    /// Move the session to this position (never past the track's end).
+    Seek(Duration),
+    PlayPause,
+    Next,
+    Previous,
 }
 
 /// What the window draws.
@@ -123,6 +139,12 @@ pub struct View {
     /// `text` is a synced Lyric line rather than "title — artist".
     pub synced: bool,
     pub cover: Option<Cover>,
+    /// How far the Island has grown into the Player: 0.0 is the Island, 1.0 the Player.
+    /// Already eased; in between, the window is mid-morph.
+    pub morph: f32,
+    /// The Player's content, from the first frame of the morph until the last frame of
+    /// the way back.
+    pub player: Option<PlayerView>,
 }
 
 impl View {
@@ -132,7 +154,14 @@ impl View {
         paused: false,
         synced: false,
         cover: None,
+        morph: 0.0,
+        player: None,
     };
+
+    /// The window's size in DIPs for this frame.
+    pub fn size(&self) -> (f32, f32) {
+        player::size_at(self.morph)
+    }
 }
 
 /// Where a song was at `at` (clock time), and how fast it moves.
@@ -151,6 +180,8 @@ enum LyricState {
     Idle,
     Pending(TrackKey),
     Ready(TrackKey, Lyrics),
+    /// Only the words, no timing: shown as scrollable text in the Player.
+    Plain(TrackKey, Vec<String>),
     /// Looked up and nothing synced came back, or the lookup failed.
     Missing(TrackKey),
 }
@@ -159,7 +190,10 @@ impl LyricState {
     fn key(&self) -> Option<&TrackKey> {
         match self {
             LyricState::Idle => None,
-            LyricState::Pending(k) | LyricState::Ready(k, _) | LyricState::Missing(k) => Some(k),
+            LyricState::Pending(k)
+            | LyricState::Ready(k, _)
+            | LyricState::Plain(k, _)
+            | LyricState::Missing(k) => Some(k),
         }
     }
 }
@@ -173,6 +207,8 @@ struct Session {
     playback: Playback,
     timeline: Option<Timeline>,
     lyrics: LyricState,
+    /// First plain-lyrics line shown in the Player.
+    plain_scroll: usize,
 }
 
 impl Session {
@@ -229,6 +265,15 @@ pub struct Island {
     /// Absolute clock time of the wake-up the window was last told to set.
     scheduled: Option<Duration>,
     lookups: Vec<LookupRequest>,
+    /// Commands events asked for (seek, transport), sent after the view's own.
+    outbox: Vec<Command>,
+    /// The Player is open, or is opening. Closing is `false` while it still shrinks.
+    open: bool,
+    /// Linear morph progress at `morph_at`; it moves towards `open` from there.
+    morph_from: f32,
+    morph_at: Duration,
+    /// Which track the last frame showed: a click aimed at it must not land on the next.
+    shown: Option<String>,
 }
 
 impl Default for Island {
@@ -251,6 +296,11 @@ impl Island {
             clock,
             scheduled: None,
             lookups: Vec::new(),
+            outbox: Vec::new(),
+            open: false,
+            morph_from: 0.0,
+            morph_at: Duration::ZERO,
+            shown: None,
         }
     }
 
@@ -261,6 +311,34 @@ impl Island {
     /// True while a session exists, so the window knows to watch for fullscreen apps.
     pub fn has_session(&self) -> bool {
         self.session.is_some()
+    }
+
+    /// The Player is open or opening: the window wants Esc and outside clicks.
+    pub fn player_open(&self) -> bool {
+        self.open && self.view.visible
+    }
+
+    /// The morph is under way, so the window needs a frame soon.
+    pub fn animating(&self) -> bool {
+        self.view.visible && self.linear(self.clock.now()) != if self.open { 1.0 } else { 0.0 }
+    }
+
+    /// Where the morph is, 0.0 to 1.0 and not yet eased.
+    fn linear(&self, now: Duration) -> f32 {
+        let step = now.saturating_sub(self.morph_at).as_secs_f32() / player::MORPH.as_secs_f32();
+        if self.open {
+            (self.morph_from + step).min(1.0)
+        } else {
+            (self.morph_from - step).max(0.0)
+        }
+    }
+
+    /// Turns the morph around from wherever it is.
+    fn set_open(&mut self, open: bool) {
+        let now = self.clock.now();
+        self.morph_from = self.linear(now);
+        self.morph_at = now;
+        self.open = open;
     }
 
     /// Applies one event.
@@ -289,6 +367,7 @@ impl Island {
         if let Some(t) = self.session.as_mut().and_then(|s| s.timeline.as_mut()) {
             t.at = t.at.min(now);
         }
+        self.morph_at = self.morph_at.min(now);
         for event in events {
             self.apply(event);
         }
@@ -296,6 +375,7 @@ impl Island {
         let mut commands: Vec<Command> = diff(&before, &self.view).into_iter().collect();
         commands.extend(self.reschedule());
         commands.extend(self.lookups.drain(..).map(Command::Lookup));
+        commands.append(&mut self.outbox);
         commands
     }
 
@@ -313,6 +393,7 @@ impl Island {
                         playback: Playback::Stopped,
                         timeline: None,
                         lyrics: LyricState::Idle,
+                        plain_scroll: 0,
                     });
                 }
             }
@@ -370,6 +451,18 @@ impl Island {
                                 Some(l) => LyricState::Ready(key, l),
                                 None => LyricState::Missing(key),
                             },
+                            LyricsOutcome::Plain(text) => {
+                                let lines = if text.len() > MAX_LRC_BYTES {
+                                    Vec::new()
+                                } else {
+                                    player::plain_lines(&text)
+                                };
+                                if lines.is_empty() {
+                                    LyricState::Missing(key)
+                                } else {
+                                    LyricState::Plain(key, lines)
+                                }
+                            }
                             LyricsOutcome::NotFound | LyricsOutcome::Failed => {
                                 LyricState::Missing(key)
                             }
@@ -378,7 +471,64 @@ impl Island {
                 }
             }
             Event::Fullscreen(on) => self.fullscreen = on,
+            Event::Click { x, y } => self.click(x, y),
+            Event::OutsideClick | Event::Escape => {
+                if self.open {
+                    self.set_open(false);
+                }
+            }
+            Event::Scroll { rows } => {
+                if let Some(Session {
+                    lyrics: LyricState::Plain(_, lines),
+                    plain_scroll,
+                    ..
+                }) = self.session.as_mut()
+                {
+                    let max = lines.len().saturating_sub(player::LYRIC_ROWS) as i64;
+                    *plain_scroll = (*plain_scroll as i64 + rows as i64).clamp(0, max) as usize;
+                }
+            }
         }
+    }
+
+    fn click(&mut self, x: f32, y: f32) {
+        if !self.view.visible {
+            return;
+        }
+        let now = self.clock.now();
+        if !self.open {
+            self.set_open(true);
+            return;
+        }
+        // Mid-morph the controls are not where they will be: a second click of a double
+        // click must not press whatever the growing Player happens to put under it.
+        if self.linear(now) < 1.0 {
+            return;
+        }
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        if self.shown.as_deref() != Some(&stamp(s)) {
+            // The track changed since the frame the user clicked on.
+            return;
+        }
+        let duration = s.timeline.as_ref().and_then(|t| t.duration);
+        let command = match player::hit(x, y) {
+            Hit::SeekBar(f) => duration.map(|d| seek(s, d.mul_f32(f), now)),
+            Hit::Lyric(slot) => match &s.lyrics {
+                LyricState::Ready(_, lyrics) => s
+                    .position(now)
+                    .and_then(|pos| lyric_rows(lyrics, pos).into_iter().nth(slot).flatten())
+                    .map(|row| row.at)
+                    .map(|at| seek(s, at, now)),
+                _ => None,
+            },
+            Hit::Previous => Some(Command::Previous),
+            Hit::PlayPause => Some(Command::PlayPause),
+            Hit::Next => Some(Command::Next),
+            Hit::Nothing => None,
+        };
+        self.outbox.extend(command);
     }
 
     fn current(&mut self, id: &SessionId) -> Option<&mut Session> {
@@ -390,8 +540,17 @@ impl Island {
         if let Some(s) = self.session.as_mut() {
             sync_lookup(s, &mut self.lookups);
         }
+        let shown = matches!(&self.session, Some(s) if s.playback != Playback::Stopped)
+            && !self.fullscreen;
+        if !shown {
+            // Nothing to grow: the Player is gone with the Island, with no way back.
+            self.open = false;
+            self.morph_from = 0.0;
+            self.morph_at = now;
+        }
+        let linear = self.linear(now);
         self.view = match &self.session {
-            Some(s) if s.playback != Playback::Stopped && !self.fullscreen => {
+            Some(s) if shown => {
                 let lyric = lyric_line(s, now);
                 View {
                     visible: true,
@@ -399,17 +558,24 @@ impl Island {
                     text: lyric.unwrap_or_else(|| line(s.title.as_deref(), s.artist.as_deref())),
                     paused: s.playback == Playback::Paused,
                     cover: s.cover.clone(),
+                    morph: player::ease(linear),
+                    player: (linear > 0.0).then(|| player_view(s, now)),
                 }
             }
             _ => View::HIDDEN,
         };
+        self.shown = self.session.as_ref().map(stamp);
     }
 
     /// Tells the window when to wake next, if that changed: at the next line boundary,
     /// and never while nothing moves (paused, hidden, no lyrics).
     fn reschedule(&mut self) -> Option<Command> {
         let now = self.clock.now();
-        let due = self.next_boundary();
+        let frame = self.animating().then(|| now + player::FRAME);
+        let due = [self.next_boundary(), self.next_second(), frame]
+            .into_iter()
+            .flatten()
+            .min();
         if due == self.scheduled {
             return None;
         }
@@ -446,6 +612,100 @@ impl Island {
     }
 }
 
+impl Island {
+    /// Clock time at which the Player's elapsed time next shows a new second.
+    fn next_second(&self) -> Option<Duration> {
+        let s = self.session.as_ref().filter(|_| self.player_open())?;
+        let t = s.timeline.as_ref()?;
+        if s.playback != Playback::Playing || t.rate <= 0.0 {
+            return None;
+        }
+        let now = self.clock.now();
+        let next = Duration::from_secs(s.position(now)?.as_secs() + 1);
+        if t.duration.is_some_and(|d| next > d) {
+            return None;
+        }
+        let wait = next.saturating_sub(t.position).as_secs_f64() / t.rate;
+        let at = t.at.saturating_add(Duration::try_from_secs_f64(wait).ok()?);
+        Some(at.max(now))
+    }
+}
+
+/// Moves the timeline to `to` at once, so the seek bar does not wait for the player's
+/// report, and says so to the player.
+fn seek(s: &mut Session, to: Duration, now: Duration) -> Command {
+    let to = s
+        .timeline
+        .as_ref()
+        .and_then(|t| t.duration)
+        .map_or(to, |d| to.min(d));
+    if let Some(t) = &mut s.timeline {
+        t.position = to;
+        t.at = now;
+    }
+    Command::Seek(to)
+}
+
+/// What identifies the track on screen: a click is for this track and no other.
+fn stamp(s: &Session) -> String {
+    let duration = s.timeline.as_ref().and_then(|t| t.duration);
+    format!("{}\0{:?}\0{:?}\0{:?}", s.id.0, s.title, s.artist, duration)
+}
+
+/// The five rows of the lyrics list around `pos`. Past the last line, or before the
+/// first, the list simply has empty slots.
+fn lyric_rows(lyrics: &Lyrics, pos: Duration) -> Vec<Option<LyricRow>> {
+    let lines = lyrics.lines();
+    let current = lines.partition_point(|l| l.at <= pos).checked_sub(1);
+    let centre = current.unwrap_or(0) as isize;
+    (0..player::LYRIC_ROWS)
+        .map(|slot| {
+            let i = usize::try_from(centre - player::CURRENT_ROW as isize + slot as isize).ok()?;
+            let line = lines.get(i)?;
+            Some(LyricRow {
+                text: if line.text.is_empty() {
+                    "♪".into()
+                } else {
+                    line.text.clone()
+                },
+                at: line.at,
+                state: match current {
+                    Some(c) if i == c => RowState::Current,
+                    Some(c) if i < c => RowState::Past,
+                    _ => RowState::Next,
+                },
+            })
+        })
+        .collect()
+}
+
+fn player_view(s: &Session, now: Duration) -> PlayerView {
+    let field = |t: &Option<String>| clean_text(t.as_deref().unwrap_or(""), MAX_FIELD_CHARS);
+    let elapsed = s.position(now).unwrap_or_default();
+    PlayerView {
+        title: Some(field(&s.title))
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| UNKNOWN_TRACK.into()),
+        artist: field(&s.artist),
+        elapsed: Duration::from_secs(elapsed.as_secs()),
+        duration: s.timeline.as_ref().and_then(|t| t.duration),
+        playing: s.playback == Playback::Playing,
+        lyrics: match &s.lyrics {
+            LyricState::Idle | LyricState::Missing(_) => PlayerLyrics::None,
+            LyricState::Pending(_) => PlayerLyrics::Searching,
+            LyricState::Ready(_, lyrics) => PlayerLyrics::Synced(lyric_rows(lyrics, elapsed)),
+            LyricState::Plain(_, lines) => {
+                let first = s.plain_scroll.min(lines.len().saturating_sub(player::LYRIC_ROWS));
+                PlayerLyrics::Plain {
+                    rows: lines.iter().skip(first).take(player::LYRIC_ROWS).cloned().collect(),
+                    first,
+                    total: lines.len(),
+                }
+            }
+        },
+    }
+}
+
 /// Keeps the session's lyric state in step with its track: a new track drops the old
 /// lyrics at once and (once its length is known) asks for new ones, one time.
 fn sync_lookup(s: &mut Session, lookups: &mut Vec<LookupRequest>) {
@@ -463,6 +723,7 @@ fn sync_lookup(s: &mut Session, lookups: &mut Vec<LookupRequest>) {
         return;
     }
     s.lyrics = LyricState::Idle;
+    s.plain_scroll = 0;
     if let (Some(key), true) = (want, s.playback != Playback::Stopped) {
         lookups.push(LookupRequest {
             key: key.clone(),

@@ -22,7 +22,9 @@ pub struct LookupRequest {
 pub enum LyricsOutcome {
     /// Synced lyrics in LRC format.
     Found(String),
-    /// The source answered: it has no synced lyrics for this track.
+    /// The source has no synced lyrics, but it has the words: plain text, one line per line.
+    Plain(String),
+    /// The source answered: it has no lyrics for this track.
     NotFound,
     /// The source could not answer (offline, down, garbled). Not cached anywhere.
     Failed,
