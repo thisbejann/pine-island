@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<!--
+  PROTOTYPE — throwaway. Lives on branch prototype/island-feel, never on main.
+  Question: how does design A ("Island") feel to use — the top bar, its popups, and
+  three ways the music island can open:
+    ?variant=A  Popover   — click the island, a player drops below it
+    ?variant=B  Morph     — the island itself grows into the player
+    ?variant=C  Side panel — the island opens a tall panel on the right with the full lyrics
+  Run: double-click this file, then press F11 for real size (built for 2560×1440 at 100%).
+  Everything is fake: no real media, tray, volume or weather. State lives in memory.
+-->
+<html lang="en"><head><meta charset="utf-8">
+<title>Pine Island — prototype</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --base:#191724;--surface:#1f1d2e;--overlay:#26233a;--pill:#302d47;--hl-med:#403d52;--hl-high:#524f67;
+  --muted:#6e6a86;--subtle:#908caa;--text:#e0def4;--love:#eb6f92;--gold:#f6c177;--rose:#ebbcba;--pine:#31748f;--foam:#9ccfd8;--iris:#c4a7e7;
+  --font:'JetBrainsMono NF','JetBrains Mono',monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden;background:#141320}
+body{font-family:var(--font);color:var(--text);font-size:13px;user-select:none}
+#desk{position:fixed;inset:0;background:#2a2640 url("file:///C:/Users/thisbejann/Downloads/Fran%C3%A7ois_Lemoyne_-_L%27Apoth%C3%A9ose_d%27Hercule_-_Google_Art_Project.jpg") center/cover no-repeat}
+.ico{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+
+/* ---------- top bar ---------- */
+#topstrip{position:fixed;left:0;right:0;top:0;height:53px;background:transparent;transition:background .25s;z-index:20}
+body.max #topstrip{background:var(--base);box-shadow:0 1px 0 #26233a}
+#bar{position:fixed;left:10px;right:10px;top:10px;height:33px;display:flex;align-items:center;gap:8px;z-index:30}
+.pill{background:var(--pill);border-radius:6px;height:33px;display:flex;align-items:center;padding:0 12px;gap:12px;flex:none;cursor:default;transition:background .12s}
+.pill.btn:hover{background:#3a3655}
+.pill.open{background:#3a3655;box-shadow:inset 0 0 0 1px var(--hl-high)}
+.spacer{flex:1}
+.cover{width:23px;height:23px;border-radius:4px;flex:none;background:radial-gradient(circle at 30% 30%,#f6c177 0 18%,transparent 19%),linear-gradient(135deg,#eb6f92,#c4a7e7 55%,#31748f)}
+.cover.b{background:radial-gradient(circle at 70% 35%,#e0def4 0 14%,transparent 15%),linear-gradient(160deg,#31748f,#9ccfd8 60%,#191724)}
+
+/* island: absolutely centred so it never shifts other pills */
+#island{position:fixed;left:50%;top:10px;transform:translateX(-50%);width:420px;height:33px;z-index:35;
+  background:var(--pill);border:1px solid var(--hl-med);border-radius:6px;overflow:hidden;cursor:pointer;
+  transition:width .28s cubic-bezier(.2,.8,.2,1),height .28s cubic-bezier(.2,.8,.2,1),border-radius .28s,background .12s,opacity .2s}
+#island:hover{background:#363252}
+#island .row{height:31px;display:flex;align-items:center;gap:10px;padding:0 12px 0 4px}
+#island .t{flex:1;overflow:hidden;white-space:nowrap;-webkit-mask-image:linear-gradient(90deg,#000 88%,transparent);mask-image:linear-gradient(90deg,#000 88%,transparent)}
+#island.paused .row{opacity:.7}
+#island.paused .cover{filter:grayscale(.6)}
+#island.empty{width:46px;justify-content:center}
+#island.empty .row{justify-content:center;padding:0}
+#island.morph{width:460px;height:auto;border-radius:12px;background:var(--base);cursor:default;box-shadow:0 14px 34px rgba(0,0,0,.5)}
+#island.morph .row{display:none}
+#island .full{display:none;padding:16px}
+#island.morph .full{display:block}
+#island.peek{height:52px}
+#island .peekline{font-size:11.5px;color:var(--muted);padding:0 12px 6px 37px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:-4px}
+
+/* lyrics */
+.ly-now{font-weight:700}
+.ly-now.line{color:var(--rose)}
+.ly-now.sweep{background:linear-gradient(90deg,var(--rose) var(--p,0%),rgba(224,222,244,.55) var(--p,0%));-webkit-background-clip:text;background-clip:text;color:transparent}
+.ly-list div{cursor:pointer;transition:color .2s,font-size .2s,opacity .2s;border-radius:6px;padding:0 6px}
+.ly-list div:hover{background:rgba(64,61,82,.45)}
+.ly-past{color:var(--muted)}
+.ly-next{color:var(--subtle)}
+
+/* popups */
+.pop{position:fixed;top:51px;background:var(--base);border:1px solid var(--hl-med);border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.5);z-index:40;
+  opacity:0;transform:translateY(-6px);pointer-events:none;transition:opacity .14s,transform .14s}
+.pop.show{opacity:1;transform:none;pointer-events:auto}
+.mi{display:flex;gap:10px;align-items:center;padding:7px 9px;border-radius:6px;font-size:12px;cursor:pointer}
+.mi:hover{background:var(--overlay)}
+.prog{height:4px;border-radius:2px;background:var(--hl-med);position:relative;cursor:pointer}
+.prog:hover{height:6px}
+.prog i{position:absolute;inset:0 auto 0 0;border-radius:2px;background:var(--rose)}
+.ctl{display:flex;justify-content:center;gap:24px;align-items:center;margin:12px 0 10px;color:var(--subtle)}
+.ctl svg{cursor:pointer}.ctl svg:hover{color:var(--text)}
+.pp{width:36px;height:36px;border-radius:50%;background:var(--rose);color:var(--base);display:grid;place-items:center;cursor:pointer}
+.pp:hover{filter:brightness(1.07)}
+.cal{display:grid;grid-template-columns:repeat(7,28px);gap:3px;text-align:center;font-size:11.5px}
+.cal span{padding:5px 0;border-radius:5px;color:var(--subtle)}
+.slider{display:flex;align-items:center;gap:10px;font-size:12px;padding:6px 4px}
+.slider .track{flex:1;height:4px;border-radius:2px;background:var(--hl-med);position:relative;cursor:pointer}
+.slider .track i{position:absolute;inset:0 auto 0 0;background:var(--rose);border-radius:2px}
+.tip{position:fixed;background:var(--base);border:1px solid var(--hl-med);border-radius:8px;padding:7px 10px;font-size:11.5px;color:var(--subtle);z-index:45;display:none;white-space:nowrap}
+
+/* side panel (variant C) */
+#side{position:fixed;right:10px;top:51px;bottom:52px;width:400px;background:var(--base);border:1px solid var(--hl-med);border-radius:12px;z-index:40;
+  box-shadow:0 12px 32px rgba(0,0,0,.5);transform:translateX(430px);transition:transform .3s cubic-bezier(.2,.8,.2,1);display:flex;flex-direction:column;padding:20px}
+#side.show{transform:none}
+#side .ly-list{flex:1;overflow:hidden;position:relative;-webkit-mask-image:linear-gradient(transparent,#000 18%,#000 82%,transparent);mask-image:linear-gradient(transparent,#000 18%,#000 82%,transparent)}
+#side .ly-inner{position:absolute;left:0;right:0;transition:transform .45s cubic-bezier(.2,.8,.2,1)}
+#side .ly-inner div{font-size:15px;line-height:1.5;padding:7px 8px}
+#side .ly-inner .ly-now{font-size:19px}
+
+/* fake app window */
+#win{position:fixed;left:50%;top:50%;width:1300px;height:760px;transform:translate(-50%,-52%);background:#0f0e15;border:1px solid #2a2738;border-radius:10px;z-index:10;
+  box-shadow:0 20px 60px rgba(0,0,0,.5);transition:all .22s cubic-bezier(.2,.8,.2,1);overflow:hidden;display:flex;flex-direction:column}
+body.max #win{left:0;top:53px;width:100%;height:calc(100% - 53px - 44px);transform:none;border-radius:0;border:none;box-shadow:none}
+body.nowin #win{display:none}
+#win .tb{height:34px;display:flex;align-items:center;padding:0 12px;gap:10px;color:#8a879c;font:12px system-ui;background:#16141f;cursor:default}
+#win .tb .ctrls{margin-left:auto;display:flex;gap:18px}
+#win .tb .ctrls span{cursor:pointer;padding:0 4px}
+#win .tb .ctrls span:hover{color:#fff}
+#win .body{flex:1;display:flex}
+#win .side{width:240px;background:#121019;border-right:1px solid #1f1d2b}
+#win .main{flex:1;display:grid;place-items:center;color:#4b4860;font:14px system-ui}
+
+/* bottom taskbar (apps only) */
+#botstrip{position:fixed;left:0;right:0;bottom:0;height:44px;transition:background .25s;z-index:20}
+body.max #botstrip{background:var(--base);box-shadow:0 -1px 0 #26233a}
+#task{position:fixed;bottom:5px;left:50%;transform:translateX(-50%);display:flex;gap:7px;z-index:25}
+.app{height:33px;min-width:44px;border-radius:6px;background:var(--pill);display:flex;align-items:center;gap:8px;padding:0 13px;font-size:13px;color:var(--text);cursor:default}
+.app i{width:18px;height:18px;border-radius:4px;display:block;flex:none}
+.app.active{box-shadow:inset 0 0 0 2px var(--rose)}
+
+/* prototype chrome — deliberately NOT rosé pine */
+#proto{position:fixed;left:16px;bottom:64px;z-index:100;width:300px;background:#fff;color:#111;font:12px/1.4 system-ui;border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,.4);overflow:hidden}
+#proto header{background:#ffd400;padding:8px 12px;font-weight:700;display:flex;justify-content:space-between;cursor:pointer}
+#proto .in{padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+#proto.collapsed .in{display:none}
+#proto .grp{display:flex;gap:4px;flex-wrap:wrap;align-items:center}
+#proto .grp b{width:100%;font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:#666}
+#proto button{font:12px system-ui;border:1px solid #ccc;background:#f4f4f4;border-radius:6px;padding:3px 8px;cursor:pointer}
+#proto button.on{background:#111;color:#fff;border-color:#111}
+#proto pre{background:#f2f2f2;border-radius:6px;padding:6px 8px;font:11px/1.35 ui-monospace,monospace;white-space:pre-wrap}
+#switcher{position:fixed;left:50%;bottom:62px;transform:translateX(-50%);z-index:100;background:#111;color:#fff;border:2px solid #ffd400;border-radius:999px;display:flex;align-items:center;gap:6px;padding:4px;font:13px system-ui;box-shadow:0 6px 20px rgba(0,0,0,.45)}
+#switcher button{background:none;border:none;color:#ffd400;font-size:16px;width:30px;height:28px;border-radius:999px;cursor:pointer}
+#switcher button:hover{background:#333}
+#switcher span{padding:0 10px;font-weight:600}
+#toast{position:fixed;left:50%;top:70px;transform:translateX(-50%);background:#111;color:#fff;font:12px system-ui;padding:6px 12px;border-radius:8px;z-index:101;display:none;border:1px solid #ffd400}
+</style></head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+ <symbol id="vol" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></symbol>
+ <symbol id="mute" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 9l5 6M22 9l-5 6"/></symbol>
+ <symbol id="cloud" viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 0 0 0-8 6 6 0 0 0-11.5 2A3 3 0 0 0 7 18z"/></symbol>
+ <symbol id="bell" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/></symbol>
+ <symbol id="prev" viewBox="0 0 24 24"><path d="M18 6v12l-9-6zM6 6v12"/></symbol>
+ <symbol id="next" viewBox="0 0 24 24"><path d="M6 6v12l9-6zM18 6v12"/></symbol>
+ <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+ <symbol id="play" viewBox="0 0 24 24"><path d="M7 5v14l12-7z"/></symbol>
+ <symbol id="power" viewBox="0 0 24 24"><path d="M12 3v8M6.5 6.5a8 8 0 1 0 11 0"/></symbol>
+ <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+ <symbol id="moon" viewBox="0 0 24 24"><path d="M20 14A8 8 0 1 1 10 4a6 6 0 0 0 10 10z"/></symbol>
+ <symbol id="redo" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-3-6.2M20 4v5h-5"/></symbol>
+ <symbol id="note" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></symbol>
+ <symbol id="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+</svg>
+
+<div id="desk"></div>
+<div id="win"><div class="tb" id="wintb">▣ Terminal — nvim<div class="ctrls"><span>—</span><span id="maxbtn">☐</span><span>✕</span></div></div><div class="body"><div class="side"></div><div class="main">fake app · double-click the title bar to maximize / restore</div></div></div>
+
+<div id="topstrip"></div>
+<div id="bar">
+  <div class="pill btn" id="name" style="gap:8px"><span style="width:7px;height:7px;border-radius:50%;background:var(--rose)"></span><b style="color:var(--rose)">jann</b></div>
+  <div class="spacer"></div>
+  <div class="pill btn" id="tray"><i style="width:14px;height:14px;border-radius:3px;background:#5865f2"></i><i style="width:14px;height:14px;border-radius:3px;background:#1b2838;outline:1px solid #66c0f4"></i><i style="width:14px;height:14px;border-radius:3px;background:#eb6f92"></i><svg class="ico" style="color:var(--muted);width:12px"><use href="#chev"/></svg></div>
+  <div class="pill" style="color:var(--subtle)">
+    <span class="btn" id="volbtn" style="display:flex;gap:6px;align-items:center;cursor:pointer"><svg class="ico"><use href="#vol"/></svg><span id="volv">64</span></span>
+    <span id="wx" style="display:flex;gap:6px;align-items:center;color:var(--gold);cursor:default"><svg class="ico"><use href="#cloud"/></svg>26°</span>
+    <span id="bell" style="position:relative;display:flex;cursor:pointer"><svg class="ico"><use href="#bell"/></svg><span id="dot" style="position:absolute;right:-2px;top:-1px;width:6px;height:6px;border-radius:50%;background:var(--love)"></span></span>
+  </div>
+  <div class="pill btn" id="clock" style="color:var(--rose)"><span id="date"></span><span style="color:var(--muted)">|</span><span id="time"></span></div>
+</div>
+
+<div id="island"><div class="row" id="isrow"></div><div class="peekline" id="peek" style="display:none"></div><div class="full" id="isfull"></div></div>
+
+<!-- popups -->
+<div class="pop" id="p-player" style="left:50%;margin-left:-210px;width:420px;padding:16px"></div>
+<div class="pop" id="p-power" style="left:10px;width:210px;padding:8px">
+  <div style="padding:5px 9px 9px;color:var(--subtle);font-size:11px">jann · DESKTOP</div>
+  <div class="mi" data-t="Lock"><svg class="ico"><use href="#lock"/></svg>Lock</div>
+  <div class="mi" data-t="Sleep"><svg class="ico"><use href="#moon"/></svg>Sleep</div>
+  <div class="mi" data-t="Restart"><svg class="ico"><use href="#redo"/></svg>Restart</div>
+  <div class="mi" data-t="Shut down" style="color:var(--love)"><svg class="ico"><use href="#power"/></svg>Shut down</div>
+</div>
+<div class="pop" id="p-cal" style="right:10px;width:250px;padding:14px"></div>
+<div class="pop" id="p-tray" style="width:200px;padding:10px">
+  <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px">
+    <div class="mi" style="justify-content:center"><i style="width:16px;height:16px;border-radius:3px;background:#9ccfd8"></i></div>
+    <div class="mi" style="justify-content:center"><i style="width:16px;height:16px;border-radius:3px;background:#f6c177"></i></div>
+    <div class="mi" style="justify-content:center"><i style="width:16px;height:16px;border-radius:3px;background:#c4a7e7"></i></div>
+    <div class="mi" style="justify-content:center"><i style="width:16px;height:16px;border-radius:3px;background:#31748f"></i></div>
+  </div>
+  <div style="font-size:10.5px;color:var(--muted);margin-top:8px;text-align:center">right-click = app's own menu</div>
+</div>
+<div class="pop" id="p-mixer" style="width:270px;padding:12px"></div>
+<div class="pop" id="p-notif" style="width:320px;padding:12px"></div>
+<div id="side"></div>
+<div class="tip" id="wxtip">Clear · feels 29° · H 31° L 24°</div>
+
+<div id="botstrip"></div>
+<div id="task">
+  <div class="app"><i style="background:#f6c177"></i></div>
+  <div class="app"><i style="background:#9ccfd8"></i>windows-11-ta…</div>
+  <div class="app"><i style="background:#5865f2"></i></div>
+  <div class="app active"><i style="background:#c4a7e7"></i>Terminal</div>
+  <div class="app"><i style="background:#1db954"></i>Spotify</div>
+  <div class="app"><i style="background:#31748f"></i></div>
+</div>
+
+<div id="switcher"><button id="sv-prev">←</button><span id="sv-label"></span><button id="sv-next">→</button></div>
+<div id="proto"><header id="proto-h"><span>PROTOTYPE controls</span><span id="proto-c">–</span></header><div class="in">
+  <div class="grp"><b>Window</b><button data-k="win" data-v="max">Maximized</button><button data-k="win" data-v="float">Floating</button><button data-k="win" data-v="none">No window</button></div>
+  <div class="grp"><b>Music</b><button data-k="music" data-v="playing">Playing</button><button data-k="music" data-v="paused">Paused</button><button data-k="music" data-v="stopped">Nothing playing</button></div>
+  <div class="grp"><b>Song</b><button data-k="song" data-v="0">With lyrics</button><button data-k="song" data-v="1">No lyrics</button></div>
+  <div class="grp"><b>Lyric style</b><button data-k="lyr" data-v="line">Line</button><button data-k="lyr" data-v="sweep">Karaoke sweep</button></div>
+  <div class="grp"><b>Notifications</b><button data-k="unread" data-v="1">Unread</button><button data-k="unread" data-v="0">None</button></div>
+  <pre id="state"></pre>
+  <div style="color:#666">Try: click every pill · scroll on the volume · right-click volume · hover the weather · ←/→ switch variants · Esc closes popups</div>
+</div></div>
+<div id="toast"></div>
+
+<script>
+// ---------- fake data ----------
+const SONGS=[
+ {title:'Paper Lanterns',artist:'Lowtide',app:'Spotify',len:209,cover:'',lyrics:[
+  [60,'paper lanterns on the water'],[64.5,'every window burning gold'],[69,'and the city hums a song I almost know'],[74.5,'hold the light a little longer'],
+  [79,'till the morning lets it go'],[84,'(instrumental)'],[92,'we were strangers on the bridge'],[96.5,'counting boats that never came'],
+  [101,'and you said the river only learns your name'],[107,'when you leave it'],[111,'paper lanterns on the water'],[115.5,'every window burning gold'],
+  [120,'and the city hums a song I almost know'],[126,'hold the light a little longer'],[130.5,'till the morning lets it go'],[136,'(outro)']]},
+ {title:'Tidewater (Live)',artist:'Ostra Vale',app:'Chrome',len:254,cover:'b',lyrics:null}
+];
+const V=[['A','Popover'],['B','Morph'],['C','Side panel']];
+const S={variant:new URLSearchParams(location.search).get('variant')||'A',win:'max',music:'playing',song:0,lyr:'line',unread:1,
+  pos:63,vol:64,muted:false,open:null,mix:{Spotify:80,Chrome:55,Discord:70,System:64}};
+if(!V.some(v=>v[0]===S.variant))S.variant='A';
+const $=id=>document.getElementById(id);
+const fmt=s=>`${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`;
+const song=()=>SONGS[S.song];
+function lyricIndex(){const L=song().lyrics;if(!L)return -1;let i=-1;for(let k=0;k<L.length;k++)if(S.pos>=L[k][0])i=k;return i}
+function lineProgress(i){const L=song().lyrics;const s=L[i][0],e=(L[i+1]?L[i+1][0]:song().len);return Math.min(100,Math.max(0,(S.pos-s)/(Math.min(e-s,5))*100))}
+function nowSpan(i,extra=''){const L=song().lyrics;const t=L[i][1];return S.lyr==='sweep'
+  ?`<span class="ly-now sweep" data-li="${i}" style="${extra}">${t}</span>`
+  :`<span class="ly-now line" style="${extra}">${t}</span>`}
+
+// ---------- renderers ----------
+function playerHTML(){const s=song(),i=lyricIndex(),L=s.lyrics,pct=S.pos/s.len*100;
+  let ly='';
+  if(L){ly='<div class="ly-list" style="border-top:1px solid var(--hl-med);margin-top:4px;padding-top:12px;font-size:13px;line-height:2;text-align:center">';
+    for(let k=Math.max(0,i-1);k<=Math.min(L.length-1,i+3);k++){
+      ly+= k===i?`<div data-seek="${L[k][0]}" style="font-size:15px">${nowSpan(k)}</div>`
+        :`<div data-seek="${L[k][0]}" class="${k<i?'ly-past':'ly-next'}" style="${k>i+1?'opacity:.6':''}">${L[k][1]}</div>`}
+    if(i<0)ly+=`<div class="ly-next">♪</div>`;
+    ly+='</div><div style="font-size:10.5px;color:var(--muted);text-align:center;margin-top:6px">click a line to jump there</div>'}
+  else ly='<div style="border-top:1px solid var(--hl-med);margin-top:4px;padding-top:12px;font-size:12px;color:var(--muted);text-align:center">no synced lyrics for this song</div>';
+  return `<div style="display:flex;gap:14px;align-items:center">
+    <div class="cover ${s.cover}" style="width:72px;height:72px;border-radius:8px"></div>
+    <div style="flex:1;min-width:0"><div style="font-weight:700;font-size:15px">${s.title}</div>
+    <div style="color:var(--subtle);font-size:12px;margin-top:2px">${s.artist} · ${s.app}</div>
+    <div style="display:flex;align-items:center;gap:8px;margin-top:10px;font-size:11px;color:var(--muted)"><span data-curtime></span> <div class="prog" data-prog style="flex:1"><i data-pct></i></div> ${fmt(s.len)}</div></div></div>
+    <div class="ctl"><svg class="ico" data-act="prev"><use href="#prev"/></svg>
+    <div class="pp" data-act="toggle"><svg class="ico" style="stroke-width:2.6"><use href="#${S.music==='playing'?'pause':'play'}"/></svg></div>
+    <svg class="ico" data-act="next"><use href="#next"/></svg></div>${ly}`}
+
+function islandRow(){const s=song(),i=lyricIndex();
+  if(S.music==='stopped')return `<svg class="ico" style="color:var(--muted)"><use href="#note"/></svg>`;
+  let t;
+  if(S.music==='paused')t=`<span style="color:var(--subtle)">${s.title} — ${s.artist}</span>`;
+  else if(s.lyrics&&i>=0&&!/^\(/.test(s.lyrics[i][1]))t=nowSpan(i,'font-weight:500');
+  else t=`${s.title} <span style="color:var(--muted)">—</span> <span style="color:var(--subtle)">${s.artist}</span>`;
+  return `<div class="cover ${s.cover}"></div><div class="t">${t}</div>${S.music==='paused'?'<svg class="ico" style="color:var(--subtle)"><use href="#play"/></svg>':''}`}
+
+function sideHTML(){const s=song(),i=lyricIndex(),L=s.lyrics,pct=S.pos/s.len*100;
+  let lines='';
+  if(L)L.forEach((l,k)=>{lines+= k===i?`<div data-seek="${l[0]}">${nowSpan(k)}</div>`:`<div data-seek="${l[0]}" class="${k<i?'ly-past':'ly-next'}">${l[1]}</div>`});
+  else lines='<div style="color:var(--muted);padding-top:120px;text-align:center">no synced lyrics for this song</div>';
+  return `<div style="display:flex;gap:14px;align-items:center"><div class="cover ${s.cover}" style="width:84px;height:84px;border-radius:10px"></div>
+   <div style="flex:1;min-width:0"><div style="font-weight:700;font-size:16px">${s.title}</div><div style="color:var(--subtle);font-size:12px;margin-top:3px">${s.artist} · ${s.app}</div></div></div>
+   <div style="display:flex;align-items:center;gap:8px;margin-top:14px;font-size:11px;color:var(--muted)"><span data-curtime></span> <div class="prog" data-prog style="flex:1"><i data-pct></i></div> ${fmt(s.len)}</div>
+   <div class="ctl"><svg class="ico" data-act="prev"><use href="#prev"/></svg><div class="pp" data-act="toggle"><svg class="ico" style="stroke-width:2.6"><use href="#${S.music==='playing'?'pause':'play'}"/></svg></div><svg class="ico" data-act="next"><use href="#next"/></svg></div>
+   <div class="ly-list"><div class="ly-inner" id="lyinner">${lines}</div></div>`}
+
+function calHTML(){const d=new Date(),y=d.getFullYear(),m=d.getMonth(),first=(new Date(y,m,1).getDay()+6)%7,days=new Date(y,m+1,0).getDate();
+  let c='';['Mo','Tu','We','Th','Fr','Sa','Su'].forEach(x=>c+=`<span style="color:var(--muted)">${x}</span>`);
+  for(let k=0;k<first;k++)c+='<span></span>';
+  for(let k=1;k<=days;k++)c+=k===d.getDate()?`<span style="background:var(--rose);color:var(--base);font-weight:700">${k}</span>`:`<span>${k}</span>`;
+  return `<div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:10px"><b style="color:var(--rose)">${d.toLocaleString('en-GB',{month:'long'})} ${y}</b><span style="color:var(--muted)">‹ ›</span></div><div class="cal">${c}</div>`}
+
+function mixerHTML(){let h='<div style="font-size:11px;color:var(--subtle);padding:0 4px 6px">Volume mixer</div>';
+  for(const [k,v] of Object.entries(S.mix))h+=`<div class="slider"><span style="width:62px">${k}</span><div class="track" data-mix="${k}"><i style="width:${v}%"></i></div><span style="width:24px;text-align:right;color:var(--subtle)">${v}</span></div>`;
+  return h}
+function notifHTML(){return S.unread?`<div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:8px"><b>Notifications</b><span class="mi" style="padding:2px 6px;color:var(--subtle)" data-act="clear">Clear all</span></div>
+  <div style="background:var(--overlay);border-radius:8px;padding:9px 10px;font-size:12px;margin-bottom:6px"><b style="color:var(--rose)">Discord</b> · now<div style="color:var(--subtle);margin-top:2px">mika: you on tonight?</div></div>
+  <div style="background:var(--overlay);border-radius:8px;padding:9px 10px;font-size:12px"><b style="color:var(--rose)">Steam</b> · 12m<div style="color:var(--subtle);margin-top:2px">Update ready to install</div></div>`
+  :`<div style="font-size:12px;color:var(--muted);text-align:center;padding:16px 0">No new notifications</div>`}
+
+// ---------- open / close ----------
+const POPS={player:'p-player',power:'p-power',cal:'p-cal',tray:'p-tray',mixer:'p-mixer',notif:'p-notif'};
+function openPop(name,anchor){
+  if(S.open===name){closeAll();return}
+  closeAll();S.open=name;
+  if(name==='island'){ // variant behaviour
+    if(S.variant==='A'){S.open='player';$('p-player').classList.add('show')}
+    else if(S.variant==='B'){$('island').classList.add('morph')}
+    else {$('side').classList.add('show')}
+  } else {
+    const el=$(POPS[name]);el.classList.add('show');
+    if(anchor&&(name==='tray'||name==='mixer'||name==='notif')){const r=anchor.getBoundingClientRect();el.style.left=Math.min(innerWidth-el.offsetWidth-10,r.left+r.width/2-el.offsetWidth/2)+'px'}
+    ({power:'name',cal:'clock',tray:'tray'})[name]&&$(({power:'name',cal:'clock',tray:'tray'})[name]).classList.add('open');
+  }
+  render()}
+function closeAll(){S.open=null;document.querySelectorAll('.pop.show').forEach(e=>e.classList.remove('show'));$('island').classList.remove('morph');$('side').classList.remove('show');
+  document.querySelectorAll('.pill.open').forEach(e=>e.classList.remove('open'));render()}
+
+// ---------- render ----------
+function setHTML(el,h){if(el._h!==h){el._h=h;el.innerHTML=h}}
+function live(){const s=song();
+  document.querySelectorAll('[data-curtime]').forEach(e=>e.textContent=fmt(S.pos));
+  document.querySelectorAll('[data-pct]').forEach(e=>e.style.width=(S.pos/s.len*100)+'%');
+  document.querySelectorAll('.sweep[data-li]').forEach(e=>e.style.setProperty('--p',lineProgress(+e.dataset.li)+'%'))}
+function render(){
+  document.body.classList.toggle('max',S.win==='max');document.body.classList.toggle('nowin',S.win==='none');
+  const is=$('island');is.classList.toggle('paused',S.music==='paused');is.classList.toggle('empty',S.music==='stopped'&&!is.classList.contains('morph'));
+  setHTML($('isrow'),islandRow());
+  // variant C hover peek: show next line under the island
+  const pk=$('peek'),L=song().lyrics,i=lyricIndex();
+  const peekOn=S.variant==='C'&&is.matches(':hover')&&S.music==='playing'&&L&&L[i+1]&&!$('side').classList.contains('show');
+  is.classList.toggle('peek',!!peekOn);pk.style.display=peekOn?'block':'none';if(peekOn)pk.textContent='next: '+L[i+1][1];
+  if(is.classList.contains('morph'))setHTML($('isfull'),playerHTML());
+  if($('p-player').classList.contains('show'))setHTML($('p-player'),playerHTML());
+  if($('side').classList.contains('show')){setHTML($('side'),sideHTML());const inner=$('lyinner'),cur=inner&&inner.querySelector('.ly-now');
+    if(cur){const box=inner.parentElement;inner.style.transform=`translateY(${box.clientHeight/2-(cur.parentElement.offsetTop+cur.parentElement.offsetHeight/2)}px)`}}
+  setHTML($('p-cal'),calHTML());setHTML($('p-mixer'),mixerHTML());setHTML($('p-notif'),notifHTML());
+  const vol=$('volbtn');vol.style.color=S.muted?'var(--love)':'';vol.querySelector('use').setAttribute('href',S.muted?'#mute':'#vol');$('volv').textContent=S.muted?'muted':S.vol;
+  live();
+  $('dot').style.display=S.unread?'block':'none';
+  const d=new Date();$('date').textContent=d.toLocaleDateString('en-GB',{weekday:'short',day:'2-digit',month:'short'}).replace(',','');
+  let h=d.getHours()%12||12;$('time').textContent=`${String(h).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+  $('sv-label').textContent=`${S.variant} (${V.find(v=>v[0]===S.variant)[1]})`;
+  document.querySelectorAll('#proto button').forEach(b=>b.classList.toggle('on',String(S[b.dataset.k])===b.dataset.v));
+  $('state').textContent=`variant: ${S.variant}  window: ${S.win}\nmusic: ${S.music}  pos: ${fmt(S.pos)}/${fmt(song().len)}\nlyric line: ${i>=0&&L?'#'+i+' "'+L[i][1]+'"':'—'}\nvolume: ${S.muted?'muted':S.vol}  unread: ${S.unread}\nopen: ${S.open||'—'}`;
+}
+
+// ---------- events ----------
+$('island').addEventListener('click',e=>{if($('island').classList.contains('morph'))return;
+  if(S.music==='stopped'){S.music='paused'} openPop('island')});
+$('island').addEventListener('mouseenter',render);$('island').addEventListener('mouseleave',render);
+$('name').onclick=e=>openPop('power');
+$('clock').onclick=e=>openPop('cal');
+$('tray').onclick=e=>openPop('tray',$('tray'));
+$('bell').onclick=e=>openPop('notif',$('bell'));
+$('volbtn').onclick=e=>{S.muted=!S.muted;render()};
+$('volbtn').oncontextmenu=e=>{e.preventDefault();openPop('mixer',$('volbtn'))};
+$('volbtn').addEventListener('wheel',e=>{e.preventDefault();S.muted=false;S.vol=Math.max(0,Math.min(100,S.vol+(e.deltaY<0?2:-2)));S.mix.System=S.vol;render()},{passive:false});
+$('wx').onmouseenter=e=>{const t=$('wxtip'),r=$('wx').getBoundingClientRect();t.style.display='block';t.style.top=(r.bottom+14)+'px';t.style.left=(r.left+r.width/2-t.offsetWidth/2)+'px'};
+$('wx').onmouseleave=()=>$('wxtip').style.display='none';
+document.querySelectorAll('#p-power .mi').forEach(m=>m.onclick=()=>{toast(`would ${m.dataset.t.toLowerCase()} (prototype)`);closeAll()});
+document.addEventListener('click',e=>{
+  const a=e.target.closest('[data-act]');
+  if(a){const act=a.dataset.act;
+    if(act==='toggle')S.music=S.music==='playing'?'paused':'playing';
+    if(act==='prev'){if(S.pos>5)S.pos=0;else{S.song=(S.song+SONGS.length-1)%SONGS.length;S.pos=0}}
+    if(act==='next'){S.song=(S.song+1)%SONGS.length;S.pos=0}
+    if(act==='clear')S.unread=0;
+    render();return}
+  const sk=e.target.closest('[data-seek]');if(sk){S.pos=+sk.dataset.seek+.05;render();return}
+  const pr=e.target.closest('[data-prog]');if(pr){const r=pr.getBoundingClientRect();S.pos=(e.clientX-r.left)/r.width*song().len;render();return}
+  const mx=e.target.closest('[data-mix]');if(mx){const r=mx.getBoundingClientRect();S.mix[mx.dataset.mix]=Math.round((e.clientX-r.left)/r.width*100);if(mx.dataset.mix==='System'){S.vol=S.mix.System;S.muted=false}render();return}
+  if(!e.target.closest('.pop,#bar,#island,#side,#proto,#switcher'))closeAll();
+},true);
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeAll();
+  if(e.target.closest('input,textarea,[contenteditable]'))return;
+  if(e.key==='ArrowRight'||e.key==='ArrowLeft'){let k=V.findIndex(v=>v[0]===S.variant);k=(k+(e.key==='ArrowRight'?1:V.length-1))%V.length;setVariant(V[k][0])}});
+function setVariant(v){closeAll();S.variant=v;const u=new URL(location);u.searchParams.set('variant',v);history.replaceState(null,'',u);render()}
+$('sv-prev').onclick=()=>{let k=V.findIndex(v=>v[0]===S.variant);setVariant(V[(k+V.length-1)%V.length][0])};
+$('sv-next').onclick=()=>{let k=V.findIndex(v=>v[0]===S.variant);setVariant(V[(k+1)%V.length][0])};
+document.querySelectorAll('#proto button').forEach(b=>b.onclick=()=>{const k=b.dataset.k,v=b.dataset.v;
+  S[k]=(k==='song'||k==='unread')?+v:v;if(k==='song')S.pos=v==='0'?63:20;render()});
+$('proto-h').onclick=()=>{$('proto').classList.toggle('collapsed');$('proto-c').textContent=$('proto').classList.contains('collapsed')?'+':'–'};
+$('wintb').ondblclick=()=>{S.win=S.win==='max'?'float':'max';render()};
+$('maxbtn').onclick=()=>{S.win=S.win==='max'?'float':'max';render()};
+function toast(t){const el=$('toast');el.textContent=t;el.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(()=>el.style.display='none',1600)}
+
+// ---------- fake playback clock ----------
+let last=performance.now();
+setInterval(()=>{const now=performance.now(),dt=(now-last)/1000;last=now;
+  if(S.music==='playing'){S.pos+=dt;if(S.pos>=song().len){S.song=(S.song+1)%SONGS.length;S.pos=0}}
+  render()},100);
+render();
+</script>
+</body></html>
