@@ -1,13 +1,17 @@
-//! The Island app. For now it draws a static Island over the Bar's centre slot.
+//! The Island app: draws the Island over the Bar's centre slot while a media session plays.
 //!
-//! `island [--redraw-ms N]`: `--redraw-ms` redraws a changing line every N ms,
-//! standing in for synced lyrics when measuring with `tools/measure-island.ps1`.
+//! `island [--fake-media "Title|Artist[|paused]"] [--redraw-ms N]`
+//! - `--fake-media` replaces Windows' media sessions with one scripted session (tests, screenshots).
+//! - `--redraw-ms` redraws the view every N ms, a worst case for `tools/measure-island.ps1`.
 #![windows_subsystem = "windows"]
 
+mod fullscreen;
 mod layered;
+mod media;
 mod scene;
 
-use island_core::{island_rect, Rect};
+use island_core::{island_rect, Command, Event, Feed, Island, Playback, Rect, SessionId};
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -50,13 +54,88 @@ fn primary_monitor() -> (Rect, u32) {
     }
 }
 
+const WM_FEED: u32 = WM_APP + 1;
+const REDRAW_TIMER: usize = 1;
+const FULLSCREEN_TIMER: usize = 2;
+const FULLSCREEN_POLL_MS: u32 = 1000;
+
+/// One wake-up message in flight at most, however many events sources push.
+static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
+
+struct App {
+    hwnd: HWND,
+    island: Island,
+    surface: layered::LayeredSurface,
+    watching_fullscreen: bool,
+}
+
+impl App {
+    fn dispatch(&mut self, commands: Vec<Command>) {
+        for command in &commands {
+            match command {
+                Command::Show | Command::Redraw => {
+                    // A failed frame is skipped; the last good one stays on screen.
+                    let _ = self.surface.draw(self.island.view());
+                    if *command == Command::Show {
+                        unsafe {
+                            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                        }
+                    }
+                }
+                Command::Hide => unsafe {
+                    let _ = ShowWindow(self.hwnd, SW_HIDE);
+                },
+            }
+        }
+        // Only look for fullscreen apps while there is something to hide.
+        let wanted = self.island.has_session();
+        if wanted != self.watching_fullscreen {
+            self.watching_fullscreen = wanted;
+            unsafe {
+                if wanted {
+                    SetTimer(Some(self.hwnd), FULLSCREEN_TIMER, FULLSCREEN_POLL_MS, None);
+                } else {
+                    let _ = KillTimer(Some(self.hwnd), FULLSCREEN_TIMER);
+                }
+            }
+            if wanted {
+                self.poll_fullscreen();
+            }
+        }
+        if !commands.is_empty() {
+            trim_working_set();
+        }
+    }
+
+    fn poll_fullscreen(&mut self) {
+        let commands = self
+            .island
+            .handle(Event::Fullscreen(fullscreen::active(self.hwnd)));
+        if !commands.is_empty() {
+            self.dispatch(commands);
+        }
+    }
+}
+
+/// Start-up and decoding touch pages drawing never needs again; drop them now instead
+/// of waiting for memory pressure (ADR 0002).
+fn trim_working_set() {
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    let redraw_ms: u32 = args
-        .iter()
-        .position(|a| a == "--redraw-ms")
-        .and_then(|i| args.get(i + 1)?.parse().ok())
+    let flag = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+    };
+    let redraw_ms: u32 = flag("--redraw-ms")
+        .and_then(|v| v.parse().ok())
         .unwrap_or(0);
+    let fake_media = flag("--fake-media").cloned();
 
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -87,27 +166,77 @@ fn main() -> Result<()> {
             None,
         )?;
 
-        let surface = layered::LayeredSurface::new(hwnd, rect, dpi)?;
-        surface.draw(scene::PLACEHOLDER_LINE)?;
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        // Start-up (factories, font lookup) touches ~15 MB of pages that drawing never
-        // needs again; drop them now instead of waiting for memory pressure (ADR 0002).
-        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        let mut app = App {
+            hwnd,
+            island: Island::new(),
+            surface: layered::LayeredSurface::new(hwnd, rect, dpi)?,
+            watching_fullscreen: false,
+        };
+        // Sources run on other threads and only know the window as a number.
+        let raw = hwnd.0 as isize;
+        let feed = Feed::new(move || {
+            if !WAKE_PENDING.swap(true, Ordering::SeqCst) {
+                let _ = PostMessageW(Some(HWND(raw as *mut _)), WM_FEED, WPARAM(0), LPARAM(0));
+            }
+        });
+        match fake_media {
+            Some(spec) => fake_session(&feed, &spec),
+            None => media::start(feed.clone()),
+        }
+        trim_working_set();
         if redraw_ms > 0 {
-            SetTimer(Some(hwnd), 1, redraw_ms, None);
+            SetTimer(Some(hwnd), REDRAW_TIMER, redraw_ms, None);
         }
 
-        let mut tick = 0u64;
+        // The adapter's start-up (WinRT, first session read) is the other burst of pages.
+        let mut first_wake = true;
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            if msg.message == WM_TIMER {
-                tick += 1;
-                // A failed frame is skipped; the last good one stays on screen.
-                let _ = surface.draw(&format!("{} #{tick}", scene::PLACEHOLDER_LINE));
-                continue;
+            match (msg.message, msg.wParam.0) {
+                (WM_FEED, _) => {
+                    WAKE_PENDING.store(false, Ordering::SeqCst);
+                    let commands = app.island.pump(&feed);
+                    app.dispatch(commands);
+                    if std::mem::take(&mut first_wake) {
+                        trim_working_set();
+                    }
+                }
+                (WM_TIMER, FULLSCREEN_TIMER) => app.poll_fullscreen(),
+                (WM_TIMER, REDRAW_TIMER) => {
+                    if app.island.view().visible {
+                        let _ = app.surface.draw(app.island.view());
+                    }
+                }
+                _ => {
+                    let _ = DispatchMessageW(&msg);
+                }
             }
-            DispatchMessageW(&msg);
         }
         Ok(())
     }
+}
+
+/// `"Title|Artist"` or `"Title|Artist|paused"`: one scripted session. `"none"`: no session.
+fn fake_session(feed: &Feed, spec: &str) {
+    if spec == "none" {
+        feed.push(Event::SessionChanged(None));
+        return;
+    }
+    let mut parts = spec.split('|');
+    let id = SessionId("fake".into());
+    feed.push(Event::SessionChanged(Some(id.clone())));
+    feed.push(Event::Properties {
+        session: id.clone(),
+        title: parts.next().map(Into::into),
+        artist: parts.next().map(Into::into),
+        cover: None,
+    });
+    feed.push(Event::Playback {
+        session: id,
+        state: if parts.next() == Some("paused") {
+            Playback::Paused
+        } else {
+            Playback::Playing
+        },
+    });
 }

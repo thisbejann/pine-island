@@ -1,8 +1,8 @@
 //! The Island's surface: Direct2D's software rasterizer draws into a DIB that
 //! UpdateLayeredWindow hands to DWM. No GPU device, so no driver memory (ADR 0002).
 
-use crate::scene::Scene;
-use island_core::Rect;
+use crate::scene::{Scene, PAUSED_ALPHA};
+use island_core::{Rect, View};
 use windows::core::Result;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -68,11 +68,13 @@ impl LayeredSurface {
         }
     }
 
-    pub fn draw(&self, line: &str) -> Result<()> {
+    pub fn draw(&self, view: &View) -> Result<()> {
         unsafe {
             self.target.BeginDraw();
-            self.scene.draw(&self.target, line)?;
+            // EndDraw must pair with BeginDraw even when the scene fails half way.
+            let drawn = self.scene.draw(&self.target, view);
             self.target.EndDraw(None, None)?;
+            drawn?;
             UpdateLayeredWindow(
                 self.hwnd,
                 None,
@@ -90,7 +92,7 @@ impl LayeredSurface {
                 Some(&BLENDFUNCTION {
                     BlendOp: AC_SRC_OVER as u8,
                     BlendFlags: 0,
-                    SourceConstantAlpha: 255,
+                    SourceConstantAlpha: if view.paused { PAUSED_ALPHA } else { 255 },
                     AlphaFormat: AC_SRC_ALPHA as u8,
                 }),
                 ULW_ALPHA,

@@ -1,5 +1,8 @@
 //! Island core: pure logic with no Win32 dependency.
 
+mod session;
+pub use session::*;
+
 /// An sRGB colour, `0xRRGGBB`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rgb(pub u32);

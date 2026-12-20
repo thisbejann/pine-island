@@ -1,0 +1,242 @@
+//! The media adapter: Windows' global media session manager, as Island events.
+//!
+//! One worker thread owns every WinRT object. Change notifications (the current
+//! session, its properties, its playback state) only wake it; it then reads the
+//! current session afresh and pushes what it saw, so a stale notification can never
+//! carry stale data.
+
+use island_core::{Cover, Event, Feed, Playback, SessionId};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Mutex;
+use std::time::Duration;
+use windows::core::{Interface, Result};
+use windows::Foundation::TypedEventHandler;
+use windows::Graphics::Imaging::*;
+use windows::Media::Control::*;
+use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+
+/// Cover edge the adapter decodes to. The Island draws it at ~23 DIPs.
+const COVER_EDGE: u32 = 64;
+/// Bigger thumbnail streams, or images with a side longer than this, are not decoded.
+const MAX_THUMBNAIL_BYTES: u64 = 8 << 20;
+const MAX_THUMBNAIL_SIDE: u32 = 8192;
+/// Notifications arrive in bursts (properties, then thumbnail, then state): wait for the end.
+const SETTLE: Duration = Duration::from_millis(40);
+
+pub fn start(feed: Feed) {
+    std::thread::spawn(move || {
+        let _ = run(feed);
+    });
+}
+
+type Wake = Mutex<Sender<()>>;
+
+fn run(feed: Feed) -> Result<()> {
+    unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
+    let (tx, rx) = channel::<()>();
+    let wake = |tx: &Sender<()>| {
+        let tx: Wake = Mutex::new(tx.clone());
+        move || {
+            let _ = tx.lock().map(|t| t.send(()));
+        }
+    };
+    let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.join()?;
+    let w = wake(&tx);
+    manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
+        w();
+        Ok(())
+    }))?;
+    let mut adapter = Adapter {
+        manager,
+        feed,
+        wake_tx: tx.clone(),
+        attached: None,
+        cover_key: None,
+        cover: None,
+    };
+    drop(tx);
+    adapter.refresh();
+    while wait(&rx) {
+        adapter.refresh();
+    }
+    Ok(())
+}
+
+/// Blocks until something changed, then until it has been quiet for [`SETTLE`].
+fn wait(rx: &Receiver<()>) -> bool {
+    if rx.recv().is_err() {
+        return false;
+    }
+    while rx.recv_timeout(SETTLE).is_ok() {}
+    true
+}
+
+struct Attached {
+    session: GlobalSystemMediaTransportControlsSession,
+    properties_token: i64,
+    playback_token: i64,
+}
+
+struct Adapter {
+    manager: GlobalSystemMediaTransportControlsSessionManager,
+    feed: Feed,
+    wake_tx: Sender<()>,
+    attached: Option<Attached>,
+    /// "title\0artist" of the track `cover` was decoded for.
+    cover_key: Option<String>,
+    cover: Option<Cover>,
+}
+
+impl Adapter {
+    fn refresh(&mut self) {
+        let Ok(session) = self.manager.GetCurrentSession() else {
+            self.detach();
+            self.feed.push(Event::SessionChanged(None));
+            return;
+        };
+        if self.attached.as_ref().map(|a| a.session.as_raw()) != Some(session.as_raw()) {
+            self.attach(&session);
+        }
+        // A session whose owner cannot be named is still the current session.
+        let id = SessionId(
+            session
+                .SourceAppUserModelId()
+                .map(|app| app.to_string())
+                .unwrap_or_default(),
+        );
+        self.feed.push(Event::SessionChanged(Some(id.clone())));
+        if let Some((title, artist, cover)) = self.properties(&session) {
+            self.feed.push(Event::Properties {
+                session: id.clone(),
+                title,
+                artist,
+                cover,
+            });
+        }
+        self.feed.push(Event::Playback {
+            session: id,
+            state: playback(&session),
+        });
+    }
+
+    fn attach(&mut self, session: &GlobalSystemMediaTransportControlsSession) {
+        self.detach();
+        let (tx1, tx2) = (
+            Mutex::new(self.wake_tx.clone()),
+            Mutex::new(self.wake_tx.clone()),
+        );
+        let properties = session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = tx1.lock().map(|t| t.send(()));
+            Ok(())
+        }));
+        let playback = session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = tx2.lock().map(|t| t.send(()));
+            Ok(())
+        }));
+        match (properties, playback) {
+            (Ok(properties_token), Ok(playback_token)) => {
+                self.attached = Some(Attached {
+                    session: session.clone(),
+                    properties_token,
+                    playback_token,
+                });
+            }
+            // Half-subscribed: undo the half that worked so handlers never pile up.
+            (properties, playback) => {
+                if let Ok(token) = properties {
+                    let _ = session.RemoveMediaPropertiesChanged(token);
+                }
+                if let Ok(token) = playback {
+                    let _ = session.RemovePlaybackInfoChanged(token);
+                }
+            }
+        }
+        self.cover_key = None;
+        self.cover = None;
+    }
+
+    fn detach(&mut self) {
+        if let Some(a) = self.attached.take() {
+            let _ = a.session.RemoveMediaPropertiesChanged(a.properties_token);
+            let _ = a.session.RemovePlaybackInfoChanged(a.playback_token);
+        }
+    }
+
+    fn properties(
+        &mut self,
+        session: &GlobalSystemMediaTransportControlsSession,
+    ) -> Option<(Option<String>, Option<String>, Option<Cover>)> {
+        let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+        let title = props.Title().ok().map(|s| s.to_string());
+        let artist = props.Artist().ok().map(|s| s.to_string());
+        let key = format!(
+            "{}\0{}",
+            title.as_deref().unwrap_or(""),
+            artist.as_deref().unwrap_or("")
+        );
+        // Reuse the decoded cover for the same track; retry while it has none, since
+        // players publish the thumbnail a moment after the title.
+        if self.cover_key.as_deref() != Some(&key) || self.cover.is_none() {
+            self.cover = props.Thumbnail().ok().and_then(|t| decode(&t));
+            self.cover_key = Some(key);
+        }
+        Some((title, artist, self.cover.clone()))
+    }
+}
+
+fn playback(session: &GlobalSystemMediaTransportControlsSession) -> Playback {
+    use GlobalSystemMediaTransportControlsSessionPlaybackStatus as S;
+    match session.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()) {
+        Ok(S::Playing) => Playback::Playing,
+        Ok(S::Paused) => Playback::Paused,
+        // Opened/Changing are transitions; Closed/Stopped mean nothing plays.
+        Ok(S::Opened | S::Changing) => Playback::Paused,
+        _ => Playback::Stopped,
+    }
+}
+
+/// Decodes a thumbnail to a centre-cropped square of [`COVER_EDGE`] pixels.
+/// Anything oversized, corrupt or undecodable is `None`: the Island draws its placeholder.
+fn decode(thumbnail: &windows::Storage::Streams::IRandomAccessStreamReference) -> Option<Cover> {
+    let stream = thumbnail.OpenReadAsync().ok()?.join().ok()?;
+    if stream.Size().ok()? > MAX_THUMBNAIL_BYTES {
+        return None;
+    }
+    let decoder = BitmapDecoder::CreateAsync(&stream).ok()?.join().ok()?;
+    let (w, h) = (decoder.PixelWidth().ok()?, decoder.PixelHeight().ok()?);
+    if w == 0 || h == 0 || w > MAX_THUMBNAIL_SIDE || h > MAX_THUMBNAIL_SIDE {
+        return None;
+    }
+    // Scale the short side to the edge, then crop the middle of the long one.
+    let short = w.min(h);
+    let (sw, sh) = (
+        (w as u64 * COVER_EDGE as u64 / short as u64).max(COVER_EDGE as u64) as u32,
+        (h as u64 * COVER_EDGE as u64 / short as u64).max(COVER_EDGE as u64) as u32,
+    );
+    let transform = BitmapTransform::new().ok()?;
+    transform.SetScaledWidth(sw).ok()?;
+    transform.SetScaledHeight(sh).ok()?;
+    transform
+        .SetInterpolationMode(BitmapInterpolationMode::Fant)
+        .ok()?;
+    transform
+        .SetBounds(BitmapBounds {
+            X: (sw - COVER_EDGE) / 2,
+            Y: (sh - COVER_EDGE) / 2,
+            Width: COVER_EDGE,
+            Height: COVER_EDGE,
+        })
+        .ok()?;
+    let pixels = decoder
+        .GetPixelDataTransformedAsync(
+            BitmapPixelFormat::Bgra8,
+            BitmapAlphaMode::Premultiplied,
+            &transform,
+            ExifOrientationMode::IgnoreExifOrientation,
+            ColorManagementMode::DoNotColorManage,
+        )
+        .ok()?
+        .join()
+        .ok()?;
+    Cover::new(COVER_EDGE, pixels.DetachPixelData().ok()?.to_vec())
+}
