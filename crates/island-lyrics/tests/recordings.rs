@@ -114,3 +114,124 @@ fn an_exact_match_with_another_recordings_timing_loses_to_the_uploads_that_agree
         ]
     );
 }
+
+/// An upload of the song with the album cut's timing.
+fn album(id: u64, duration: f64) -> String {
+    record_id(
+        id,
+        "Nautilus",
+        "Yorushika",
+        duration,
+        Some(&lrc_at(&ALBUM, as_is)),
+    )
+}
+
+/// An upload of the song with the video's timing.
+fn video(id: u64, duration: f64) -> String {
+    record_id(
+        id,
+        "Nautilus",
+        "Yorushika",
+        duration,
+        Some(&lrc_at(&VIDEO, as_is)),
+    )
+}
+
+/// What shows at 1 s and at 7.4 s: "Line one" at 1 s means the album timing won,
+/// "Line one" only at 7.4 s means the video timing won.
+fn winner(stub: &Stub) -> &'static str {
+    match lines_at(stub, &[1.0, 7.4]).as_slice() {
+        [a, b] if a == "Line one" && b == "Line two" => "album",
+        [a, b] if a == "Nautilus — Yorushika" && b == "Line one" => "video",
+        other => panic!("neither timing: {other:?}"),
+    }
+}
+
+#[test]
+fn without_an_exact_match_the_closest_length_is_outvoted_too() {
+    let stub = stub(
+        None,
+        vec![album(1, 262.0), video(2, 261.0), video(3, 263.5)],
+    );
+    assert_eq!(winner(&stub), "video");
+}
+
+#[test]
+fn a_tie_keeps_the_exact_match() {
+    let stub = stub(
+        Some(album(1, 262.0)),
+        vec![album(1, 262.0), video(2, 262.0)],
+    );
+    assert_eq!(winner(&stub), "album");
+}
+
+#[test]
+fn uploads_in_other_words_or_another_script_never_outvote_the_exact_match() {
+    // Two romanised uploads agree with each other on another timing, but share no
+    // line with the exact match: they cannot contradict it.
+    let romaji = |id| {
+        record_id(
+            id,
+            "Nautilus",
+            "Yorushika",
+            262.0,
+            Some(&lrc_at(&VIDEO, |w| w.replace("Line", "Rōmaji"))),
+        )
+    };
+    let stub = stub(Some(album(1, 262.0)), vec![romaji(2), romaji(3)]);
+    assert_eq!(winner(&stub), "album");
+}
+
+#[test]
+fn uploads_more_than_two_seconds_off_do_not_vote() {
+    let stub = stub(
+        Some(album(1, 262.0)),
+        vec![video(2, 264.6), video(3, 259.0), video(4, 300.0)],
+    );
+    assert_eq!(winner(&stub), "album");
+}
+
+#[test]
+fn uploads_sharing_too_few_lines_cannot_contradict() {
+    let two_lines = |id| {
+        record_id(
+            id,
+            "Nautilus",
+            "Yorushika",
+            262.0,
+            Some(&lrc_at(&VIDEO[..2], as_is)),
+        )
+    };
+    let stub = stub(Some(album(1, 262.0)), vec![two_lines(2), two_lines(3)]);
+    assert_eq!(winner(&stub), "album");
+}
+
+#[test]
+fn a_search_that_fails_keeps_the_exact_match() {
+    let exact = album(1, 262.0);
+    let stub = Stub::start(move |req| match req.path.as_str() {
+        "/api/get" => ok(exact.clone()),
+        _ => Reply::Json(503, "down".into()),
+    });
+    assert_eq!(winner(&stub), "album");
+}
+
+#[test]
+fn a_shifted_majority_wins_even_when_the_offset_is_under_a_line() {
+    // The video's intro is only 2 s longer: still a different recording, still found.
+    let late = |id| {
+        let times: Vec<f64> = ALBUM.iter().map(|t| t + 2.0).collect();
+        record_id(
+            id,
+            "Nautilus",
+            "Yorushika",
+            262.0,
+            Some(&lrc_at(&times, as_is)),
+        )
+    };
+    let stub = stub(Some(album(1, 262.0)), vec![late(2), late(3)]);
+    assert_eq!(
+        lines_at(&stub, &[0.7, 2.6]),
+        ["Nautilus — Yorushika", "Line one"]
+    );
+}

@@ -1,5 +1,5 @@
-//! LRCLIB (https://lrclib.net/docs): the exact match and a search, then the timing most
-//! of the uploads within ±2 s agree on.
+//! LRCLIB (https://lrclib.net/docs): the exact match first, else the closest duration
+//! within ±2 s, unless most uploads of that length contradict its timing.
 
 use island_core::{LookupRequest, Lyrics, LyricsOutcome, LyricsSource};
 use serde_json::Value;
@@ -9,9 +9,9 @@ use std::time::Duration;
 
 /// Longest a recorded duration may differ from the track's and still be the same recording.
 const DURATION_TOLERANCE_SECS: f64 = 2.0;
-/// Two uploads time the song alike when they share this many lines...
+/// Two uploads can be compared when they share this many lines...
 const MIN_SHARED_LINES: usize = 3;
-/// ...and half or more of those lines start within this of each other.
+/// ...and time the song alike when half or more of those start within this of each other.
 const SAME_TIMING: Duration = Duration::from_secs(1);
 
 /// Bounds on one lookup.
@@ -128,9 +128,8 @@ impl LrcLib {
     ///
     /// Uploads with the right length can still carry another recording's timing (an
     /// album cut's lines under a longer video's length), the exact match included. So
-    /// the exact match and the first search that finds synced lyrics are pooled, and
-    /// the timing most of them agree on wins; a tie goes to the exact match, then to
-    /// the closest length.
+    /// the exact match and the first search that finds synced lyrics are pooled; see
+    /// [`agreed`] for which one wins.
     fn lookup(&self, request: &LookupRequest) -> Result<LyricsOutcome, Failure> {
         let mut plain: Option<String> = None;
         let want = request.key.duration_secs as f64;
@@ -246,32 +245,48 @@ struct Candidate {
 }
 
 impl Candidate {
-    /// Both time the same song alike: enough shared lines, and the median gap small.
-    fn agrees(&self, other: &Candidate) -> bool {
+    /// Whether both time the song alike: `None` when they share too few lines to tell
+    /// (other words, another script), else whether the median start gap is small.
+    fn agrees(&self, other: &Candidate) -> Option<bool> {
         let mut gaps: Vec<Duration> = self
             .stamps
             .iter()
             .filter_map(|(words, at)| Some(at.abs_diff(*other.stamps.get(words)?)))
             .collect();
         if gaps.len() < MIN_SHARED_LINES {
-            return false;
+            return None;
         }
         gaps.sort_unstable();
-        gaps[gaps.len() / 2] <= SAME_TIMING
+        Some(gaps[gaps.len() / 2] <= SAME_TIMING)
     }
 }
 
-/// The lyrics of the upload most others agree with; the earliest one on a tie.
+/// The first upload (the exact match, else the closest length) unless more uploads
+/// contradict its timing than share it; then the contradicting upload most others
+/// agree with, the earliest on a tie.
 fn agreed(pool: Vec<Candidate>) -> Option<String> {
-    let votes = |c: &Candidate| pool.iter().filter(|o| c.agrees(o)).count();
-    let mut best: Option<(usize, usize)> = None;
-    for (i, c) in pool.iter().enumerate() {
-        let v = votes(c);
-        if best.is_none_or(|(_, top)| v > top) {
-            best = Some((i, v));
+    let first = pool.first()?;
+    let backing = |c: &Candidate| {
+        1 + pool
+            .iter()
+            .filter(|o| !std::ptr::eq(*o, c) && c.agrees(o) == Some(true))
+            .count()
+    };
+    let contra: Vec<&Candidate> = pool
+        .iter()
+        .filter(|o| first.agrees(o) == Some(false))
+        .collect();
+    let mut pick = first;
+    if contra.len() > backing(first) {
+        let mut top = 0;
+        for c in contra {
+            let v = backing(c);
+            if v > top {
+                (pick, top) = (c, v);
+            }
         }
     }
-    best.map(|(i, _)| pool[i].lrc.clone())
+    Some(pick.lrc.clone())
 }
 
 /// A line as words only: letters and digits, lowercased, so spacing and marks that
