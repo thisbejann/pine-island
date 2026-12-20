@@ -4,7 +4,7 @@
 //!
 //! The pattern found live: YouTube Music's official video of a song runs 262 s, longer
 //! than the 240 s album cut. LRCLIB's exact match for 262 s is an upload with the album's
-//! timings and the video's length, so every line showed 5 to 17 s before it was sung.
+//! timings and the video's length, so every line showed about 5 s before it was sung.
 //! The other 262 s uploads carry the video's timings.
 
 mod common;
