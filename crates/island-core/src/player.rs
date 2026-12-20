@@ -11,7 +11,8 @@ pub const HEIGHT: f32 = 320.0;
 pub const RADIUS: f32 = 12.0;
 /// How long the Island takes to grow into the Player and back.
 pub const MORPH: Duration = Duration::from_millis(280);
-/// Wait between two frames of the morph.
+/// Wait between two frames of the morph when the window cannot see the display's refresh;
+/// otherwise it draws one frame per refresh (ADR 0005).
 pub const FRAME: Duration = Duration::from_millis(16);
 
 pub const PAD: f32 = 16.0;
