@@ -75,10 +75,13 @@ pub enum Event {
         cover: Option<Cover>,
     },
     /// Where the song is, as the session reports it: `position` is the playback
-    /// position at the moment of the report, `duration` the track's length when known.
+    /// position when the session stamped the report, `stamped_ago` how many seconds
+    /// before this event that was (negative for a stamp in the future, `None` when the
+    /// report carries no stamp), `duration` the track's length when known.
     Timeline {
         session: SessionId,
         position: Duration,
+        stamped_ago: Option<f64>,
         duration: Option<Duration>,
         rate: f64,
     },
@@ -186,6 +189,9 @@ struct Timeline {
 
 /// Fastest playback rate believed; anything else is a broken report.
 const MAX_RATE: f64 = 16.0;
+/// A report stamped longer ago than this was not kept up to date: it is taken as it
+/// stands, like one stamped in the future.
+const MAX_REPORT_AGE: Duration = Duration::from_secs(6 * 3600);
 
 enum LyricState {
     /// No track to look up (no title or no length yet).
@@ -450,6 +456,7 @@ impl Island {
             Event::Timeline {
                 session,
                 position,
+                stamped_ago,
                 duration,
                 rate,
             } => {
@@ -460,8 +467,13 @@ impl Island {
                     } else {
                         1.0
                     };
+                    // While playing, the song moved on between the stamp and now.
+                    let moved = stamped_ago
+                        .and_then(|ago| Duration::try_from_secs_f64(ago).ok())
+                        .filter(|ago| *ago <= MAX_REPORT_AGE && s.playback == Playback::Playing)
+                        .map_or(Duration::ZERO, |ago| ago.mul_f64(rate));
                     s.timeline = Some(Timeline {
-                        position,
+                        position: position.saturating_add(moved),
                         at: now,
                         duration: duration.filter(|d| !d.is_zero()),
                         rate,

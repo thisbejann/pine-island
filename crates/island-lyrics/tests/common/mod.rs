@@ -364,7 +364,26 @@ impl Rig {
         self.push(Event::Timeline {
             session: Self::id(),
             position,
+            stamped_ago: None,
             duration: seconds.map(Duration::from_secs_f64),
+            rate,
+        });
+    }
+
+    /// A timeline report the way the media adapter sends it: stamped `stamped_ago`
+    /// seconds before it arrives.
+    pub fn report(
+        &mut self,
+        position: Duration,
+        stamped_ago: Option<f64>,
+        seconds: f64,
+        rate: f64,
+    ) {
+        self.push(Event::Timeline {
+            session: Self::id(),
+            position,
+            stamped_ago,
+            duration: Some(Duration::from_secs_f64(seconds)),
             rate,
         });
     }

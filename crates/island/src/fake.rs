@@ -71,6 +71,7 @@ impl FakeSession {
             self.feed.push(Event::Timeline {
                 session: self.id.clone(),
                 position: self.position(),
+                stamped_ago: None,
                 duration: self.duration,
                 rate: 1.0,
             });

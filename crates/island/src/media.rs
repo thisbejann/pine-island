@@ -160,16 +160,14 @@ impl Adapter {
                 cover: p.cover,
             });
         }
-        let state = playback(&session);
-        if let Some((position, duration, rate)) = timeline(&session, state) {
-            self.feed.push(Event::Timeline {
-                session: id.clone(),
-                position,
-                duration,
-                rate,
-            });
+        // The state first: the core moves a report on from its stamp only while playing.
+        self.feed.push(Event::Playback {
+            session: id.clone(),
+            state: playback(&session),
+        });
+        if let Some(event) = timeline(&session, id) {
+            self.feed.push(event);
         }
-        self.feed.push(Event::Playback { session: id, state });
     }
 
     /// Does what the Player asked, on the session that is current now. A session that is
@@ -285,24 +283,18 @@ fn playback(session: &GlobalSystemMediaTransportControlsSession) -> Playback {
 }
 
 /// Seconds between 1601-01-01 (Windows `DateTime`) and 1970-01-01.
-const WINDOWS_TO_UNIX_SECS: i64 = 11_644_473_600;
-/// A timeline stamped longer ago than this was not kept up to date: do not extrapolate it.
-const MAX_REPORT_AGE: Duration = Duration::from_secs(6 * 3600);
+const WINDOWS_TO_UNIX_SECS: f64 = 11_644_473_600.0;
 
-/// Where the song is right now: the session's last report, moved forward by the time
-/// since it was stamped while playing. Also the track's length and the playback rate.
-fn timeline(
-    session: &GlobalSystemMediaTransportControlsSession,
-    state: Playback,
-) -> Option<(Duration, Option<Duration>, f64)> {
+/// The session's last timeline report as it stands: position, how long ago it was
+/// stamped, the track's length and the playback rate.
+fn timeline(session: &GlobalSystemMediaTransportControlsSession, id: SessionId) -> Option<Event> {
     let t = session.GetTimelineProperties().ok()?;
     let ticks = |span: windows::Foundation::TimeSpan| {
         Duration::from_nanos((span.Duration.max(0) as u64).saturating_mul(100))
     };
     let start = t.StartTime().ok().map(ticks).unwrap_or_default();
     let end = t.EndTime().ok().map(ticks).unwrap_or_default();
-    let duration = end.checked_sub(start).filter(|d| !d.is_zero());
-    let mut position = t
+    let position = t
         .Position()
         .ok()
         .map(ticks)
@@ -315,22 +307,22 @@ fn timeline(
         .and_then(|r| r.Value().ok())
         .filter(|r| r.is_finite() && *r > 0.0)
         .unwrap_or(1.0);
-    if state == Playback::Playing {
-        // Without a stamp the report is taken as it stands.
-        let stamped = t.LastUpdatedTime().ok().map(|s| s.UniversalTime);
-        let now_unix = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs_f64());
-        if let (Some(stamped), Ok(now_unix)) = (stamped, now_unix) {
-            let stamped_unix = stamped as f64 / 1e7 - WINDOWS_TO_UNIX_SECS as f64;
-            if let Ok(age) = Duration::try_from_secs_f64(now_unix - stamped_unix) {
-                if age <= MAX_REPORT_AGE {
-                    position += age.mul_f64(rate);
-                }
-            }
-        }
-    }
-    Some((position, duration, rate))
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs_f64());
+    let stamped_ago = t
+        .LastUpdatedTime()
+        .ok()
+        .zip(now_unix)
+        .map(|(s, now)| now - (s.UniversalTime as f64 / 1e7 - WINDOWS_TO_UNIX_SECS));
+    Some(Event::Timeline {
+        session: id,
+        position,
+        stamped_ago,
+        duration: end.checked_sub(start).filter(|d| !d.is_zero()),
+        rate,
+    })
 }
 
 /// Decodes a thumbnail to a centre-cropped square of [`COVER_EDGE`] pixels.

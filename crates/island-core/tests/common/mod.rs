@@ -135,6 +135,7 @@ impl FakeMedia {
         self.feed.push(Event::Timeline {
             session: id(app),
             position,
+            stamped_ago: None,
             duration,
             rate,
         });
