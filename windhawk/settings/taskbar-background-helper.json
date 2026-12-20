@@ -1,0 +1,21 @@
+{
+  "mod": "taskbar-background-helper",
+  "disabled": false,
+  "settings": {
+    "backgroundStyle": "color",
+    "color.red": 25,
+    "color.green": 23,
+    "color.blue": 36,
+    "color.accentColor": 0,
+    "color.transparency": 255,
+    "onlyWhenMaximized": 1,
+    "excludedPrograms[0]": "",
+    "styleForDarkMode.use": 0,
+    "styleForDarkMode.backgroundStyle": "blur",
+    "styleForDarkMode.color.red": 255,
+    "styleForDarkMode.color.green": 127,
+    "styleForDarkMode.color.blue": 39,
+    "styleForDarkMode.color.accentColor": 0,
+    "styleForDarkMode.color.transparency": 128
+  }
+}

@@ -1,0 +1,17 @@
+name: Windhawk settings tests
+
+on:
+  push:
+    branches: [main]
+    paths: ["windhawk/**", ".github/workflows/windhawk.yml"]
+  pull_request:
+    paths: ["windhawk/**", ".github/workflows/windhawk.yml"]
+
+jobs:
+  windhawk:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply script integration and regression tests (throw-away HKCU key, never Windhawk's)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File windhawk/tests/apply.tests.ps1
