@@ -1,13 +1,18 @@
-//! LRCLIB (https://lrclib.net/docs): exact match first, then a search for the closest
-//! duration within ±2 s.
+//! LRCLIB (https://lrclib.net/docs): the exact match and a search, then the timing most
+//! of the uploads within ±2 s agree on.
 
-use island_core::{LookupRequest, LyricsOutcome, LyricsSource};
+use island_core::{LookupRequest, Lyrics, LyricsOutcome, LyricsSource};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::io::Read;
 use std::time::Duration;
 
 /// Longest a recorded duration may differ from the track's and still be the same recording.
 const DURATION_TOLERANCE_SECS: f64 = 2.0;
+/// Two uploads time the song alike when they share this many lines...
+const MIN_SHARED_LINES: usize = 3;
+/// ...and half or more of those lines start within this of each other.
+const SAME_TIMING: Duration = Duration::from_secs(1);
 
 /// Bounds on one lookup.
 #[derive(Clone, Copy, Debug)]
@@ -120,6 +125,12 @@ impl LrcLib {
 
     /// Synced lyrics if any record has them; failing that, the plain words of the
     /// closest recording; failing that, nothing.
+    ///
+    /// Uploads with the right length can still carry another recording's timing (an
+    /// album cut's lines under a longer video's length), the exact match included. So
+    /// the exact match and the first search that finds synced lyrics are pooled, and
+    /// the timing most of them agree on wins; a tie goes to the exact match, then to
+    /// the closest length.
     fn lookup(&self, request: &LookupRequest) -> Result<LyricsOutcome, Failure> {
         let mut plain: Option<String> = None;
         let want = request.key.duration_secs as f64;
@@ -132,6 +143,7 @@ impl LrcLib {
         let names = names(&request.key.title, &request.key.artist);
 
         // 1. The exact match: title, artist, album and duration together.
+        let mut exact: Option<Candidate> = None;
         for (i, (title, artist)) in names.iter().enumerate() {
             let mut query = vec![
                 ("track_name", title.clone()),
@@ -142,16 +154,17 @@ impl LrcLib {
                 query.push(("album_name", album.clone()));
             }
             if let Some(record) = self.get("/api/get", &query)? {
-                if near(&record).is_some() {
-                    if let Some(lrc) = self.synced(&record) {
-                        return Ok(LyricsOutcome::Found(lrc));
+                if let Some(duration) = near(&record) {
+                    exact = self.candidate(&record, duration);
+                    if exact.is_some() {
+                        break;
                     }
                     plain = plain.or_else(|| self.plain(&record));
                 }
             }
         }
 
-        // 2. A search, taking the closest duration within the tolerance.
+        // 2. A search, for the other uploads of the same length.
         let mut searches: Vec<Vec<(&str, String)>> = names
             .iter()
             .map(|(title, artist)| {
@@ -163,19 +176,21 @@ impl LrcLib {
             .collect();
         let free = format!("{} {}", request.key.artist, request.key.title);
         searches.push(vec![("q", free.trim().to_string())]);
+        let mut found: Vec<Candidate> = Vec::new();
         for query in searches {
-            let Some(Value::Array(records)) = self.get("/api/search", &query)? else {
-                continue;
+            let records = match self.get("/api/search", &query) {
+                Ok(Some(Value::Array(records))) => records,
+                Ok(_) => continue,
+                // The exact match still stands when the search lets us down.
+                Err(_) if exact.is_some() => break,
+                Err(failure) => return Err(failure),
             };
-            let best = records
+            found = records
                 .iter()
-                .filter_map(|r| Some((near(r)?, self.synced(r)?)))
-                .min_by(|a, b| {
-                    let (da, db) = ((a.0 - want).abs(), (b.0 - want).abs());
-                    da.total_cmp(&db)
-                });
-            if let Some((_, lrc)) = best {
-                return Ok(LyricsOutcome::Found(lrc));
+                .filter_map(|r| self.candidate(r, near(r)?))
+                .collect();
+            if !found.is_empty() {
+                break;
             }
             if plain.is_none() {
                 plain = records
@@ -185,8 +200,87 @@ impl LrcLib {
                     .map(|(_, text)| text);
             }
         }
+        found.sort_by(|a, b| {
+            (a.duration - want)
+                .abs()
+                .total_cmp(&(b.duration - want).abs())
+        });
+        let mut pool: Vec<Candidate> = Vec::new();
+        for c in exact.into_iter().chain(found) {
+            // The exact match comes back from the search too: one upload, one vote.
+            if c.id.is_none() || !pool.iter().any(|p| p.id == c.id) {
+                pool.push(c);
+            }
+        }
+        if let Some(lrc) = agreed(pool) {
+            return Ok(LyricsOutcome::Found(lrc));
+        }
         Ok(plain.map_or(LyricsOutcome::NotFound, LyricsOutcome::Plain))
     }
+
+    /// A record with usable synced lyrics, as one vote on the song's timing.
+    fn candidate(&self, record: &Value, duration: f64) -> Option<Candidate> {
+        let lrc = self.synced(record)?;
+        let mut stamps = HashMap::new();
+        for line in Lyrics::parse(&lrc, None)?.lines() {
+            let words = words(&line.text);
+            if !words.is_empty() {
+                stamps.entry(words).or_insert(line.at);
+            }
+        }
+        Some(Candidate {
+            id: record.get("id").and_then(Value::as_u64),
+            duration,
+            lrc,
+            stamps,
+        })
+    }
+}
+
+/// One upload's synced lyrics, and when each distinct line first starts in them.
+struct Candidate {
+    id: Option<u64>,
+    duration: f64,
+    lrc: String,
+    stamps: HashMap<String, Duration>,
+}
+
+impl Candidate {
+    /// Both time the same song alike: enough shared lines, and the median gap small.
+    fn agrees(&self, other: &Candidate) -> bool {
+        let mut gaps: Vec<Duration> = self
+            .stamps
+            .iter()
+            .filter_map(|(words, at)| Some(at.abs_diff(*other.stamps.get(words)?)))
+            .collect();
+        if gaps.len() < MIN_SHARED_LINES {
+            return false;
+        }
+        gaps.sort_unstable();
+        gaps[gaps.len() / 2] <= SAME_TIMING
+    }
+}
+
+/// The lyrics of the upload most others agree with; the earliest one on a tie.
+fn agreed(pool: Vec<Candidate>) -> Option<String> {
+    let votes = |c: &Candidate| pool.iter().filter(|o| c.agrees(o)).count();
+    let mut best: Option<(usize, usize)> = None;
+    for (i, c) in pool.iter().enumerate() {
+        let v = votes(c);
+        if best.is_none_or(|(_, top)| v > top) {
+            best = Some((i, v));
+        }
+    }
+    best.map(|(i, _)| pool[i].lrc.clone())
+}
+
+/// A line as words only: letters and digits, lowercased, so spacing and marks that
+/// differ between uploads do not make the same line two lines.
+fn words(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// The (title, artist) pairs worth asking for: as given, and, for a "Artist - Title"
