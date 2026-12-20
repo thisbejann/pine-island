@@ -34,10 +34,11 @@ fn lrc(first: &str) -> String {
 }
 
 #[test]
-fn the_exact_match_is_preferred_and_the_lyric_line_follows_the_song() {
+fn the_exact_match_wins_when_no_upload_outvotes_it_and_the_lyric_line_follows_the_song() {
     let stub = stub_with(
         Some(record(SONG, "Rick Astley", 213.0, Some(LRC))),
-        // The search would answer something else; it must not even be asked.
+        // The search answers an upload too short to compare with it (one line): it
+        // cannot contradict the exact match.
         format!(
             "[{}]",
             record("Other", "Other", 213.0, Some("[00:01.00]wrong"))
@@ -59,9 +60,11 @@ fn the_exact_match_is_preferred_and_the_lyric_line_follows_the_song() {
     );
     rig.settle(secs(5));
 
-    // One exact request: cleaned names, album, rounded duration, and who we are.
+    // The exact request (cleaned names, album, rounded duration, and who we are), then
+    // one search for the other uploads of that length.
     let requests = stub.requests();
-    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(requests[1].path, "/api/search");
     assert_eq!(requests[0].path, "/api/get");
     assert_eq!(requests[0].query["track_name"], SONG);
     assert_eq!(requests[0].query["artist_name"], "Rick Astley");
@@ -152,14 +155,14 @@ fn a_cache_hit_skips_the_fetch_even_after_a_restart() {
         let mut rig = Rig::new(&stub.url, cache.0.clone());
         rig.start("Song", "Artist", None, 200.0, ms(0));
         rig.settle(secs(5));
-        assert_eq!(stub.count(), 1);
     }
+    let fetched = stub.count();
     // A new app run, a year later: hits are kept indefinitely.
     let mut rig = Rig::new(&stub.url, cache.0.clone());
     rig.wall.fetch_add(365 * 24 * 3600, Ordering::SeqCst);
     rig.start("Song", "Artist", None, 200.0, ms(0));
     rig.settle(secs(5));
-    assert_eq!(stub.count(), 1, "answered from disk");
+    assert_eq!(stub.count(), fetched, "answered from disk");
     assert_eq!(after(&mut rig, secs(10)), "First line");
 }
 

@@ -180,10 +180,22 @@ fn decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-/// One LRCLIB record as JSON.
+/// One LRCLIB record as JSON, with an id no other record shares.
 pub fn record(name: &str, artist: &str, duration: f64, synced: Option<&str>) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(1_000_000);
+    record_id(
+        NEXT.fetch_add(1, Ordering::SeqCst),
+        name,
+        artist,
+        duration,
+        synced,
+    )
+}
+
+/// One LRCLIB record as JSON, with the given id: the same id is the same record.
+pub fn record_id(id: u64, name: &str, artist: &str, duration: f64, synced: Option<&str>) -> String {
     serde_json::json!({
-        "id": 1, "trackName": name, "artistName": artist, "albumName": "Album",
+        "id": id, "trackName": name, "artistName": artist, "albumName": "Album",
         "duration": duration, "instrumental": false,
         "plainLyrics": "words", "syncedLyrics": synced,
     })
@@ -352,7 +364,26 @@ impl Rig {
         self.push(Event::Timeline {
             session: Self::id(),
             position,
+            stamped_ago: None,
             duration: seconds.map(Duration::from_secs_f64),
+            rate,
+        });
+    }
+
+    /// A timeline report the way the media adapter sends it: stamped `stamped_ago`
+    /// seconds before it arrives.
+    pub fn report(
+        &mut self,
+        position: Duration,
+        stamped_ago: Option<f64>,
+        seconds: f64,
+        rate: f64,
+    ) {
+        self.push(Event::Timeline {
+            session: Self::id(),
+            position,
+            stamped_ago,
+            duration: Some(Duration::from_secs_f64(seconds)),
             rate,
         });
     }

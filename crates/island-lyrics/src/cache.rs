@@ -1,6 +1,7 @@
 //! A disk cache in front of any [`LyricsSource`]: one small JSON file per track.
-//! Found lyrics are kept indefinitely; "not found" answers expire after 24 hours;
-//! failures are never stored. Every disk problem degrades to "not cached".
+//! Found lyrics are kept until the way lyrics are picked changes; "not found" answers
+//! expire after 24 hours; failures are never stored. Every disk problem degrades to
+//! "not cached".
 
 use island_core::{LookupRequest, LyricsOutcome, LyricsSource, TrackKey};
 use serde_json::{json, Value};
@@ -10,6 +11,10 @@ use std::sync::Arc;
 
 /// How long a "no synced lyrics" answer is trusted.
 const MISS_TTL_SECS: u64 = 24 * 60 * 60;
+/// Which rule picked the lyrics among LRCLIB's uploads. Found lyrics picked by an older
+/// rule are looked up again: 2 stopped trusting an exact match that most uploads of
+/// the same length contradict (#19).
+const PICK_RULE_VERSION: u64 = 2;
 /// Cache files bigger than this are corrupt or foreign.
 const MAX_FILE_BYTES: u64 = 2 << 20;
 
@@ -34,7 +39,9 @@ impl<S: LyricsSource> Cached<S> {
             .join(format!("{:016x}.json", fnv1a(&identity(key))))
     }
 
-    fn load(&self, key: &TrackKey) -> Option<LyricsOutcome> {
+    /// What the cache holds for `key`, and whether it is still to be trusted as is:
+    /// `false` for found lyrics picked by an older rule.
+    fn load(&self, key: &TrackKey) -> Option<(LyricsOutcome, bool)> {
         let path = self.path(key);
         if std::fs::metadata(&path).ok()?.len() > MAX_FILE_BYTES {
             return None;
@@ -44,7 +51,10 @@ impl<S: LyricsSource> Cached<S> {
             return None;
         }
         match entry.get("lrc")? {
-            Value::String(lrc) if !lrc.is_empty() => Some(LyricsOutcome::Found(lrc.clone())),
+            Value::String(lrc) if !lrc.is_empty() => {
+                let current = entry.get("pick").and_then(Value::as_u64) == Some(PICK_RULE_VERSION);
+                Some((LyricsOutcome::Found(lrc.clone()), current))
+            }
             Value::Null => {
                 let at = entry.get("at")?.as_u64()?;
                 let now = (self.now)();
@@ -55,9 +65,9 @@ impl<S: LyricsSource> Cached<S> {
                 // Plain words are a miss for synced lyrics: asked again after a day.
                 match entry.get("plain") {
                     Some(Value::String(text)) if !text.is_empty() => {
-                        Some(LyricsOutcome::Plain(text.clone()))
+                        Some((LyricsOutcome::Plain(text.clone()), true))
                     }
-                    _ => Some(LyricsOutcome::NotFound),
+                    _ => Some((LyricsOutcome::NotFound, true)),
                 }
             }
             _ => None,
@@ -71,7 +81,9 @@ impl<S: LyricsSource> Cached<S> {
             LyricsOutcome::NotFound => (Value::Null, Value::Null),
             LyricsOutcome::Failed => return,
         };
-        let entry = json!({ "key": identity(key), "at": (self.now)(), "lrc": lrc, "plain": plain });
+        let entry = json!({
+            "key": identity(key), "at": (self.now)(), "pick": PICK_RULE_VERSION, "lrc": lrc, "plain": plain,
+        });
         let _ = std::fs::create_dir_all(&self.dir);
         // Write beside, then rename: a crash leaves the old file or none, never half a file.
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -90,12 +102,19 @@ impl<S: LyricsSource> Cached<S> {
 
 impl<S: LyricsSource> LyricsSource for Cached<S> {
     fn fetch(&self, request: &LookupRequest) -> LyricsOutcome {
-        if let Some(hit) = self.load(&request.key) {
-            return hit;
+        let stale = match self.load(&request.key) {
+            Some((hit, true)) => return hit,
+            Some((old, false)) => Some(old),
+            None => None,
+        };
+        match (self.inner.fetch(request), stale) {
+            // Offline: the old pick still beats no lyrics, and stays to be redone later.
+            (LyricsOutcome::Failed, Some(old)) => old,
+            (outcome, _) => {
+                self.store(&request.key, &outcome);
+                outcome
+            }
         }
-        let outcome = self.inner.fetch(request);
-        self.store(&request.key, &outcome);
-        outcome
     }
 }
 
