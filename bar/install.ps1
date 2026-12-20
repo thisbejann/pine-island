@@ -210,7 +210,12 @@ foreach ($f in $todo) {
 }
 if ($hasUserContent) {
   $backup = New-BackupPath $ConfigDir
-  Copy-Item -LiteralPath $ConfigDir -Destination $backup -Recurse -Force
+  New-Item -ItemType Directory -Path $backup | Out-Null
+  # Item by item: Copy-Item follows a dangling symlink and fails; it has nothing to back up, so skip it.
+  foreach ($i in @(Get-ChildItem -LiteralPath $ConfigDir -Force)) {
+    if (-not $i.PSIsContainer -and -not (Test-HasContent $i.FullName)) { continue }
+    Copy-Item -LiteralPath $i.FullName -Destination (Join-Path $backup $i.Name) -Recurse -Force
+  }
   foreach ($f in $todo) {
     $orig = Join-Path $ConfigDir $f
     if (Test-HasContent $orig) {
