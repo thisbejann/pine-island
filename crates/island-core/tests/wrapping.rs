@@ -109,8 +109,8 @@ fn a_current_line_of_one_line_keeps_the_five_rows_where_they_were() {
         31,
     );
     let layout = player::synced_layout(&rows(&h));
-    for slot in 0..player::LYRIC_ROWS {
-        assert_eq!(layout[slot], Some(player::lyric_row(slot)), "slot {slot}");
+    for (slot, rect) in layout.iter().enumerate() {
+        assert_eq!(*rect, Some(player::lyric_row(slot)), "slot {slot}");
     }
 }
 
