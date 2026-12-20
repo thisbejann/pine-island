@@ -73,15 +73,28 @@ function Test-LinkedTo([string]$Path, [string]$Source) {
   return $false
 }
 
-# A literal weather key written in a YASB config, or $null. Never logs the value.
+# Strips spaces and one pair of surrounding quotes.
+function Get-Unquoted([string]$v) {
+  $v = $v.Trim()
+  if ($v.Length -ge 2 -and ($v[0] -eq '"' -or $v[0] -eq "'") -and $v[-1] -eq $v[0]) { $v = $v.Substring(1, $v.Length - 2).Trim() }
+  return $v
+}
+
+# The literal api_key of the weather widget in a YASB config, or $null. Never logs the value.
+# Other widgets (AI chat, ...) have api_key fields too: only one whose nearest preceding type: is the weather widget counts.
 function Get-ConfigKey([string]$ConfigFile) {
   if (-not (Test-Path -LiteralPath $ConfigFile -PathType Leaf)) { return $null }
-  $text = [IO.File]::ReadAllText($ConfigFile)
-  $m = [regex]::Match($text, '(?m)^[ \t]*api_key:[ \t]*(?<v>[^\r\n#]*)')
-  if (-not $m.Success) { return $null }
-  $v = $m.Groups['v'].Value.Trim().Trim('"').Trim("'").Trim()
-  if (-not $v -or $v -eq '0' -or $v -eq 'env' -or $v.StartsWith('$env:') -or $v.StartsWith('${')) { return $null }
-  return $v
+  $type = ''
+  foreach ($line in [IO.File]::ReadAllLines($ConfigFile)) {
+    $t = [regex]::Match($line, '^\s*type:\s*(?<v>.*)$')
+    if ($t.Success) { $type = Get-Unquoted ($t.Groups['v'].Value -replace '\s+#.*$', ''); continue }
+    $m = [regex]::Match($line, '^\s*api_key:\s*(?:"(?<v>[^"]*)"|''(?<v>[^'']*)''|(?<v>[^#]*))')
+    if (-not $m.Success -or $type -ne 'yasb.weather.WeatherWidget') { continue }
+    $v = $m.Groups['v'].Value.Trim()
+    if (-not $v -or $v -eq '0' -or $v -eq 'env' -or $v.StartsWith('$env:') -or $v.StartsWith('${')) { return $null }
+    return $v
+  }
+  return $null
 }
 
 function Get-EnvKey([string]$EnvFile) {
@@ -89,7 +102,7 @@ function Get-EnvKey([string]$EnvFile) {
   foreach ($line in [IO.File]::ReadAllLines($EnvFile)) {
     $m = [regex]::Match($line, "^\s*$KeyName\s*=\s*(?<v>.*)$")
     if ($m.Success) {
-      $v = $m.Groups['v'].Value.Trim().Trim('"').Trim("'").Trim()
+      $v = Get-Unquoted $m.Groups['v'].Value
       if ($v) { return $v }
     }
   }

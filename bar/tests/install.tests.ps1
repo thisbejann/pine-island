@@ -28,7 +28,7 @@ function Seed-Config([string]$dir, [string]$key = $FakeKey, [string]$marker = 'o
   # Never write through an existing (hard) link: that would rewrite the repo's own files.
   foreach ($n in 'config.yaml', 'styles.css') { if (Test-Path -LiteralPath (Join-Path $dir $n)) { Remove-Item -LiteralPath (Join-Path $dir $n) -Force } }
   $keyLine = if ($key) { "      api_key: $key" } else { '      # no key here' }
-  [IO.File]::WriteAllText((Join-Path $dir 'config.yaml'), "# $marker`r`nwidgets:`r`n  weather:`r`n    options:`r`n$keyLine`r`n")
+  [IO.File]::WriteAllText((Join-Path $dir 'config.yaml'), "# $marker`r`nwidgets:`r`n  weather:`r`n    type: `"yasb.weather.WeatherWidget`"`r`n    options:`r`n$keyLine`r`n")
   [IO.File]::WriteAllText((Join-Path $dir 'styles.css'), "/* $marker */`r`n")
 }
 # Runs install.ps1 in a separate powershell; returns @{ Code; Out }
@@ -161,6 +161,17 @@ Test 'old config already reads the key from the environment' {
   Ok ([string]::IsNullOrEmpty((Env-Key $c))) 'the placeholder is not copied in as a key'
 }
 
+Test 'only the weather widget api_key is taken, quoted # kept' {
+  $c = Join-Path (New-Case 'otherkey') 'yasb'; New-Item -ItemType Directory -Path $c | Out-Null
+  $cfg = "widgets:`r`n  ai_chat:`r`n    type: `"yasb.ai_chat.AiChatWidget`"`r`n    options:`r`n      api_key: `"OTHER-WIDGET-KEY`"`r`n" +
+    "  weather:`r`n    type: 'yasb.weather.WeatherWidget'  # weather`r`n    options:`r`n      api_key: `"ab#cd-$FakeKey`"  # quoted`r`n"
+  [IO.File]::WriteAllText("$c\config.yaml", $cfg); [IO.File]::WriteAllText("$c\styles.css", '/* x */')
+  $r = Run-Install $c $Mode
+  Ok ($r.Code -eq 0) 'exits 0'
+  Ok ((Env-Key $c) -eq "ab#cd-$FakeKey") '.env holds the weather key, whole, not the other widget key'
+  Ok (-not ($r.Out -match 'OTHER-WIDGET-KEY|ab#cd')) 'no key printed'
+}
+
 Test 'a key already in .env wins and survives' {
   $c = Join-Path (New-Case 'envwins') 'yasb'; Seed-Config $c
   [IO.File]::WriteAllText("$c\.env", "OTHER=1`r`nYASB_WEATHER_API_KEY=ENVKEY-777`r`n")
@@ -187,7 +198,7 @@ Test '.env has no byte-order mark' {
 Test 'existing symlink pointing somewhere else' {
   if (-not $CanSymlink) { Write-Host '  skip (no symlinks here)'; return }
   $c = Join-Path (New-Case 'foreignlink') 'yasb'; New-Item -ItemType Directory -Path $c | Out-Null
-  $elsewhere = Join-Path $Root 'elsewhere.yaml'; [IO.File]::WriteAllText($elsewhere, "# foreign`r`n      api_key: $FakeKey`r`n")
+  $elsewhere = Join-Path $Root 'elsewhere.yaml'; [IO.File]::WriteAllText($elsewhere, "# foreign`r`n    type: yasb.weather.WeatherWidget`r`n    options:`r`n      api_key: $FakeKey`r`n")
   New-Item -ItemType SymbolicLink -Path "$c\config.yaml" -Target $elsewhere | Out-Null
   [IO.File]::WriteAllText("$c\styles.css", '/* foreign css */')
   $r = Run-Install $c 'Symlink'
