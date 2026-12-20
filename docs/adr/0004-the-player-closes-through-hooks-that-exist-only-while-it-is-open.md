@@ -12,5 +12,5 @@ The window never takes focus, so there is nothing to give back: the app that had
 ## Consequences
 
 - The core owns the Player's state. The window turns what it sees into events (`Click`, `OutsideClick`, `Escape`, `Scroll`) and carries out the commands the core returns (`Seek`, `PlayPause`, `Next`, `Previous`, plus the morph's frames as `Wake`). Hit-testing is the core's: it is a pure function of the point and the Player's layout, so a click cannot land on a control that is not there yet. While the morph runs, clicks inside the window are ignored, so a double click cannot press whatever the growing Player puts under it.
-- Esc is lost to other apps for the time the Player is open, by design. Fullscreen apps, a vanished session or a stopped player close the Player at once.
+- A bare Esc is lost to other apps for the time the Player is open, by design; Ctrl/Alt/Shift/Win+Esc (Task Manager, Start) pass through. Fullscreen apps, a vanished session or a stopped player close the Player at once.
 - A low-level hook runs on the UI thread and Windows drops it if the thread stalls for about 300 ms. The thread only ever does short work (a frame of the morph, a redraw), so this has not been seen.

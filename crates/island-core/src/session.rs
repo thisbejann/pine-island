@@ -214,6 +214,9 @@ struct Session {
     lyrics: LyricState,
     /// First plain-lyrics line shown in the Player.
     plain_scroll: usize,
+    /// How far the user scrolled the synced list away from the current line, and the line
+    /// that was current then: when the song moves on, the list follows it again.
+    browse: (i64, Option<usize>),
 }
 
 impl Session {
@@ -399,6 +402,7 @@ impl Island {
                         timeline: None,
                         lyrics: LyricState::Idle,
                         plain_scroll: 0,
+                        browse: (0, None),
                     });
                 }
             }
@@ -483,14 +487,25 @@ impl Island {
                 }
             }
             Event::Scroll { rows } => {
-                if let Some(Session {
-                    lyrics: LyricState::Plain(_, lines),
-                    plain_scroll,
-                    ..
-                }) = self.session.as_mut()
-                {
-                    let max = lines.len().saturating_sub(player::LYRIC_ROWS) as i64;
-                    *plain_scroll = (*plain_scroll as i64 + rows as i64).clamp(0, max) as usize;
+                let now = self.clock.now();
+                if let Some(s) = self.session.as_mut().filter(|_| self.open) {
+                    let pos = s.position(now).unwrap_or_default();
+                    match &s.lyrics {
+                        LyricState::Plain(_, lines) => {
+                            let max = lines.len().saturating_sub(player::LYRIC_ROWS) as i64;
+                            s.plain_scroll =
+                                (s.plain_scroll as i64 + rows as i64).clamp(0, max) as usize;
+                        }
+                        LyricState::Ready(_, lyrics) => {
+                            let current = lyrics.current_index(pos);
+                            let last = lyrics.lines().len() as i64 - 1;
+                            let base = current.map_or(0, |c| c as i64);
+                            let offset = browse_offset(s.browse, current) + rows as i64;
+                            // Never further than the first and last lines.
+                            s.browse = ((base + offset).clamp(0, last) - base, current);
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
@@ -520,12 +535,13 @@ impl Island {
         let duration = s.timeline.as_ref().and_then(|t| t.duration);
         let command = match player::hit(x, y) {
             Hit::SeekBar(f) => duration.map(|d| seek(s, d.mul_f32(f), now)),
-            Hit::Lyric(slot) => match &s.lyrics {
-                LyricState::Ready(_, lyrics) => s
-                    .position(now)
-                    .and_then(|pos| lyric_rows(lyrics, pos).into_iter().nth(slot).flatten())
-                    .map(|row| row.at)
-                    .map(|at| seek(s, at, now)),
+            // The row the user saw: the song may have moved on since the frame was drawn.
+            Hit::Lyric(slot) => match self.view.player.as_ref().map(|p| &p.lyrics) {
+                Some(PlayerLyrics::Synced(rows)) => rows
+                    .get(slot)
+                    .cloned()
+                    .flatten()
+                    .map(|row| seek(s, row.at, now)),
                 _ => None,
             },
             Hit::Previous => Some(Command::Previous),
@@ -659,10 +675,14 @@ fn stamp(s: &Session) -> String {
 
 /// The five rows of the lyrics list around `pos`. Past the last line, or before the
 /// first, the list simply has empty slots.
-fn lyric_rows(lyrics: &Lyrics, pos: Duration) -> Vec<Option<LyricRow>> {
+fn lyric_rows(
+    lyrics: &Lyrics,
+    pos: Duration,
+    browse: (i64, Option<usize>),
+) -> Vec<Option<LyricRow>> {
     let lines = lyrics.lines();
-    let current = lines.partition_point(|l| l.at <= pos).checked_sub(1);
-    let centre = current.unwrap_or(0) as isize;
+    let current = lyrics.current_index(pos);
+    let centre = current.unwrap_or(0) as isize + browse_offset(browse, current) as isize;
     (0..player::LYRIC_ROWS)
         .map(|slot| {
             let i = usize::try_from(centre - player::CURRENT_ROW as isize + slot as isize).ok()?;
@@ -684,6 +704,15 @@ fn lyric_rows(lyrics: &Lyrics, pos: Duration) -> Vec<Option<LyricRow>> {
         .collect()
 }
 
+/// The user's scroll of the synced list, if it was made while this line was current.
+fn browse_offset(browse: (i64, Option<usize>), current: Option<usize>) -> i64 {
+    if browse.1 == current {
+        browse.0
+    } else {
+        0
+    }
+}
+
 fn player_view(s: &Session, now: Duration) -> PlayerView {
     let field = |t: &Option<String>| clean_text(t.as_deref().unwrap_or(""), MAX_FIELD_CHARS);
     let elapsed = s.position(now).unwrap_or_default();
@@ -698,7 +727,9 @@ fn player_view(s: &Session, now: Duration) -> PlayerView {
         lyrics: match &s.lyrics {
             LyricState::Idle | LyricState::Missing(_) => PlayerLyrics::None,
             LyricState::Pending(_) => PlayerLyrics::Searching,
-            LyricState::Ready(_, lyrics) => PlayerLyrics::Synced(lyric_rows(lyrics, elapsed)),
+            LyricState::Ready(_, lyrics) => {
+                PlayerLyrics::Synced(lyric_rows(lyrics, elapsed, s.browse))
+            }
             LyricState::Plain(_, lines) => {
                 let first = s
                     .plain_scroll

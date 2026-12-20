@@ -9,6 +9,7 @@
 use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Posted to the window: a mouse button went down outside it.
@@ -49,7 +50,11 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
 unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
         let key = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
-        if key.vkCode == VK_ESCAPE {
+        // A bare Esc only: Ctrl+Shift+Esc, Ctrl+Esc and Alt+Esc are the system's.
+        let modified = [0x11, 0x12, 0x10, 0x5b, 0x5c]
+            .iter()
+            .any(|vk| GetAsyncKeyState(*vk) < 0);
+        if key.vkCode == VK_ESCAPE && !modified {
             if matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
                 let _ = PostMessageW(Some(window()), WM_ESCAPE, WPARAM(0), LPARAM(0));
             }
@@ -90,6 +95,8 @@ pub fn remove() {
     }
 }
 
+/// Both hooks are in place: a Player with only half of them would close on one input and
+/// not the other, so a half-installed state counts as not installed and is retried.
 pub fn installed() -> bool {
-    MOUSE.load(Ordering::SeqCst) != 0
+    MOUSE.load(Ordering::SeqCst) != 0 && KEYBOARD.load(Ordering::SeqCst) != 0
 }

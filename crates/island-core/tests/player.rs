@@ -294,3 +294,30 @@ fn hit_testing_matches_the_layout() {
         player::Hit::Nothing
     );
 }
+
+#[test]
+fn scrolling_the_synced_list_reaches_any_line_and_it_follows_the_song_again() {
+    let mut h = Harness::new();
+    // 40 lines, one every 5 s.
+    let lrc: String = (0..40)
+        .map(|i| format!("[{:02}:{:02}.00]Line {i}\n", i * 5 / 60, i * 5 % 60))
+        .collect();
+    h.open_with_lyrics(secs(0), &lrc);
+    // Scroll 12 lines down: the middle row is now line 12, and clicking it seeks there.
+    h.island.handle(Event::Scroll { rows: 12 });
+    let slot = h.slot_of("Line 12");
+    assert_eq!(slot, player::CURRENT_ROW);
+    let commands = h.click(centre(player::lyric_row(slot)));
+    assert!(commands.contains(&Command::Seek(secs(60))), "{commands:?}");
+    // Scrolling past either end stops at the first and last line.
+    for rows in [-1000, 1000] {
+        h.island.handle(Event::Scroll { rows });
+    }
+    h.slot_of("Line 39");
+    // The song is at 60 s now (we sought): scroll back up, and when the next line starts
+    // the list is on the current line again.
+    h.island.handle(Event::Scroll { rows: -30 });
+    h.clock.advance(secs(5));
+    h.island.tick();
+    assert_eq!(h.slot_of("Line 13"), player::CURRENT_ROW);
+}

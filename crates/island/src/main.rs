@@ -277,6 +277,7 @@ fn main() -> Result<()> {
 
         // The adapter's start-up (WinRT, first session read) is the other burst of pages.
         let mut first_wake = true;
+        let mut wheel = 0i32;
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             match (msg.message, msg.wParam.0) {
@@ -310,10 +311,15 @@ fn main() -> Result<()> {
                     });
                 }
                 (WM_MOUSEWHEEL, _) if msg.hwnd == hwnd => {
-                    let notches = ((msg.wParam.0 >> 16) as u16 as i16 as i32) / WHEEL_DELTA as i32;
-                    app.event(Event::Scroll {
-                        rows: -notches * ROWS_PER_NOTCH,
-                    });
+                    // Touchpads send fractions of a notch: keep the remainder for the next one.
+                    wheel += (msg.wParam.0 >> 16) as u16 as i16 as i32;
+                    let notches = wheel / WHEEL_DELTA as i32;
+                    wheel -= notches * WHEEL_DELTA as i32;
+                    if notches != 0 {
+                        app.event(Event::Scroll {
+                            rows: -notches * ROWS_PER_NOTCH,
+                        });
+                    }
                 }
                 (hooks::WM_OUTSIDE_CLICK, _) => app.event(Event::OutsideClick),
                 (hooks::WM_ESCAPE, _) => app.event(Event::Escape),

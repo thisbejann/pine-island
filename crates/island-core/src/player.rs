@@ -23,7 +23,7 @@ pub const CURRENT_ROW: usize = 2;
 const ROW_HEIGHT: f32 = 30.0;
 const LYRICS_TOP: f32 = 156.0;
 pub const DIVIDER_Y: f32 = 148.0;
-/// Characters kept per plain-lyrics line.
+/// Lines kept from plain lyrics.
 const MAX_PLAIN_LINES: usize = 2000;
 
 /// A rectangle in DIPs.
