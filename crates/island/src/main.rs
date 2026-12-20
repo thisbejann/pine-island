@@ -12,8 +12,10 @@ mod fake;
 mod fullscreen;
 mod hooks;
 mod layered;
+mod maximized;
 mod media;
 mod scene;
+mod strip;
 
 use island_core::{island_rect, scale, Command, Event, Feed, Island, LyricsSource, Rect};
 use island_lyrics::{Cached, LrcLib, Worker};
@@ -50,7 +52,7 @@ fn lyrics_source() -> Cached<LrcLib> {
     Cached::new(LrcLib::public(), dir)
 }
 
-fn primary_monitor() -> (Rect, u32) {
+pub(crate) fn primary_monitor() -> (Rect, u32) {
     unsafe {
         let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
         let mut info = MONITORINFO {
@@ -106,6 +108,7 @@ struct App {
     island: Island,
     surface: layered::LayeredSurface,
     watching_fullscreen: bool,
+    strip: strip::Strip,
     lyrics: Worker,
     session: Session,
     /// Pixels per DIP, to turn a click into the core's units.
@@ -128,6 +131,8 @@ impl App {
                 Command::Hide => unsafe {
                     let _ = ShowWindow(self.hwnd, SW_HIDE);
                 },
+                Command::ShowStrip => self.strip.show(self.hwnd),
+                Command::HideStrip => self.strip.hide(),
                 Command::Wake(after) => unsafe {
                     let ms = after.as_millis().clamp(1, u32::MAX as u128) as u32;
                     SetTimer(Some(self.hwnd), LYRIC_TIMER, ms, None);
@@ -173,6 +178,18 @@ impl App {
     fn event(&mut self, event: Event) {
         let commands = self.island.handle(event);
         self.dispatch(commands);
+    }
+
+    /// The desktop changed (a window maximized, restored, minimized, closed, the Bar
+    /// restarted): tell the core what is true now.
+    fn check_desktop(&mut self) {
+        maximized::due();
+        // Fullscreen first, so a fullscreen app never makes the strip flash.
+        let commands = self
+            .island
+            .handle(Event::Fullscreen(fullscreen::active(self.hwnd)));
+        self.dispatch(commands);
+        self.event(Event::Maximized(maximized::active()));
     }
 
     fn poll_fullscreen(&mut self) {
@@ -266,10 +283,12 @@ fn main() -> Result<()> {
             island: Island::new(),
             surface: layered::LayeredSurface::new(hwnd, monitor, dpi)?,
             watching_fullscreen: false,
+            strip: strip::Strip::new(strip::Settings::from_env()),
             lyrics: Worker::new(source, feed.clone()),
             session,
             scale: scale(dpi),
         };
+        maximized::install(hwnd);
         trim_working_set();
         if redraw_ms > 0 {
             SetTimer(Some(hwnd), REDRAW_TIMER, redraw_ms, None);
@@ -289,6 +308,7 @@ fn main() -> Result<()> {
                         trim_working_set();
                     }
                 }
+                (WM_TIMER, maximized::TIMER) => app.check_desktop(),
                 (WM_TIMER, FULLSCREEN_TIMER) => app.poll_fullscreen(),
                 (WM_TIMER, LYRIC_TIMER) => {
                     let _ = KillTimer(Some(hwnd), LYRIC_TIMER);

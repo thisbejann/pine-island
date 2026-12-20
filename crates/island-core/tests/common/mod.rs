@@ -109,6 +109,10 @@ impl FakeMedia {
     pub fn fullscreen(&self, on: bool) {
         self.feed.push(Event::Fullscreen(on));
     }
+    /// A window on the Bar's monitor is (or is no longer) maximized.
+    pub fn maximized(&self, on: bool) {
+        self.feed.push(Event::Maximized(on));
+    }
     /// A session starts playing a track, in the order the real adapter reports it.
     pub fn play(&self, app: &str, title: &str, artist: &str) {
         self.session(app);

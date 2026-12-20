@@ -32,10 +32,10 @@ function Seed-Config([string]$dir, [string]$key = $FakeKey, [string]$marker = 'o
   [IO.File]::WriteAllText((Join-Path $dir 'styles.css'), "/* $marker */`r`n")
 }
 # Runs install.ps1 in a separate powershell; returns @{ Code; Out }
-function Run-Install([string]$cfg, [string]$mode = 'Auto', [string]$cwd = $Root, [string]$script = $Install) {
+function Run-Install([string]$cfg, [string]$mode = 'Auto', [string]$cwd = $Root, [string]$script = $Install, [string]$extra = '-SkipIsland') {
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = 'powershell.exe'
-  $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$script`" -ConfigDir `"$cfg`" -LinkType $mode"
+  $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$script`" -ConfigDir `"$cfg`" -LinkType $mode $extra"
   $psi.WorkingDirectory = $cwd
   $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.UseShellExecute = $false
   $p = [Diagnostics.Process]::Start($psi)
@@ -259,7 +259,7 @@ Test 'paths with spaces, run from another working directory' {
 Test 'a relative ConfigDir resolves against the PowerShell location' {
   $base = New-Case 'relative'; $c = Join-Path $base 'yasb'; Seed-Config $c
   # Set-Location moves PowerShell's location but not the process folder, as in an open session after cd.
-  $cmd = "Set-Location -LiteralPath '$base'; & '$Install' -ConfigDir '.\yasb' -LinkType $Mode; exit `$LASTEXITCODE"
+  $cmd = "Set-Location -LiteralPath '$base'; & '$Install' -ConfigDir '.\yasb' -LinkType $Mode -SkipIsland; exit `$LASTEXITCODE"
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = 'powershell.exe'; $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -Command `"$cmd`""
   $psi.WorkingDirectory = $Root; $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
@@ -312,6 +312,113 @@ Test 'a hard link broken by git or an editor is healed without a pointless backu
   Ok ((Backups $c).Count -eq 1) 'no extra backup of an identical copy'
 }
 
+# ---------------------------------------------------------------- Island app + Run key
+# Never the real Run key: a throw-away key under HKCU, removed at the end.
+$RealRun = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+function Run-Value([string]$key) {
+  $p = Get-ItemProperty -LiteralPath $key -Name PineIsland -ErrorAction SilentlyContinue
+  if ($p) { $p.PineIsland } else { $null }
+}
+$RealBefore = Run-Value $RealRun
+$TestHive = 'HKCU:\Software\PineIslandTests-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+function New-IslandCase([string]$name, [string]$content = 'fake island v1') {
+  $d = New-Case "isl-$name"
+  $exe = Join-Path $d 'built island.exe'; [IO.File]::WriteAllText($exe, $content)
+  @{ Cfg = (Join-Path $d 'yasb'); Exe = $exe; Dir = (Join-Path $d 'installed here'); Key = "$TestHive\$name\Run"
+     Extra = $null }
+}
+function Island-Args($c) { "-IslandExe `"$($c.Exe)`" -IslandDir `"$($c.Dir)`" -RunKey `"$($c.Key)`" -NoStart" }
+function Install-Island($c, [string]$more = '') { Run-Install $c.Cfg 'Auto' $Root $Install ((Island-Args $c) + " $more") }
+
+Test 'island: install registers the app in the Run key and copies it' {
+  $c = New-IslandCase 'run1'
+  $r = Install-Island $c
+  Ok ($r.Code -eq 0) "exit 0"
+  Ok ((Run-Value $c.Key) -eq ('"' + (Join-Path $c.Dir 'island.exe') + '"')) 'Run value is the quoted installed path (spaces survive)'
+  Ok ((Read (Join-Path $c.Dir 'island.exe')) -eq 'fake island v1') 'binary copied next to the data'
+  Ok ((Test-Path (Join-Path $c.Cfg 'config.yaml'))) 'the Bar was installed too'
+  Ok (-not (Test-Path "$($c.Dir)\island.exe.new")) 'no temp copy left'
+}
+
+Test 'island: re-running three times changes nothing' {
+  $c = New-IslandCase 'run3'
+  $r1 = Install-Island $c; $stamp = (Get-Item (Join-Path $c.Dir 'island.exe')).LastWriteTimeUtc
+  $r2 = Install-Island $c; $r3 = Install-Island $c
+  Ok ($r1.Code -eq 0 -and $r2.Code -eq 0 -and $r3.Code -eq 0) 'all three exit 0'
+  Ok ($r3.Out -match 'already registered') 'the third run says it is already registered'
+  Ok ((Get-Item (Join-Path $c.Dir 'island.exe')).LastWriteTimeUtc -eq $stamp) 'the identical binary is not copied again'
+  Ok (@((Get-Item -LiteralPath $c.Key).Property).Count -eq 1) 'one Run value, not three'
+  Ok ((Backups $c.Cfg).Count -eq 0) 'no backups from re-runs'
+}
+
+Test 'island: a stale path in the Run key is replaced' {
+  $c = New-IslandCase 'stale'
+  New-Item -Path $c.Key -Force | Out-Null
+  Set-ItemProperty -LiteralPath $c.Key -Name PineIsland -Value 'C:\gone\old worktree\target\release\island.exe'
+  Set-ItemProperty -LiteralPath $c.Key -Name Other -Value 'keep me'
+  $r = Install-Island $c
+  Ok ($r.Code -eq 0 -and (Run-Value $c.Key) -eq ('"' + (Join-Path $c.Dir 'island.exe') + '"')) 'stale entry overwritten'
+  Ok ((Get-ItemProperty -LiteralPath $c.Key -Name Other).Other -eq 'keep me') 'a neighbour entry is not touched'
+}
+
+Test 'island: a newer build replaces the installed one' {
+  $c = New-IslandCase 'newer'
+  [void](Install-Island $c)
+  [IO.File]::WriteAllText($c.Exe, 'fake island v2')
+  $r = Install-Island $c
+  Ok ($r.Code -eq 0 -and (Read (Join-Path $c.Dir 'island.exe')) -eq 'fake island v2') 'binary updated'
+  Ok (@((Get-Item -LiteralPath $c.Key).Property).Count -eq 1) 'still one Run value'
+}
+
+Test 'island: no binary means a clear failure and no Run entry' {
+  $c = New-IslandCase 'nobin'
+  Remove-Item $c.Exe
+  $r = Install-Island $c
+  Ok ($r.Code -ne 0 -and $r.Out -match 'No Island app') 'fails and says why'
+  Ok (-not (Test-Path -LiteralPath $c.Key)) 'nothing registered'
+}
+
+Test 'island: -SkipIsland leaves the Island app and the Run key alone' {
+  $c = New-IslandCase 'skip'
+  $r = Run-Install $c.Cfg 'Auto' $Root $Install ((Island-Args $c) + ' -SkipIsland')
+  Ok ($r.Code -eq 0 -and -not (Test-Path -LiteralPath $c.Key) -and -not (Test-Path $c.Dir)) 'nothing registered or copied'
+}
+
+Test 'island: -Uninstall removes the entry and the app, twice is fine, the Bar stays' {
+  $c = New-IslandCase 'un'
+  [void](Install-Island $c)
+  Set-ItemProperty -LiteralPath $c.Key -Name Other -Value 'keep me'
+  $r = Install-Island $c '-Uninstall'
+  Ok ($r.Code -eq 0 -and $null -eq (Run-Value $c.Key)) 'Run entry gone'
+  Ok (-not (Test-Path (Join-Path $c.Dir 'island.exe'))) 'installed app gone'
+  Ok ((Get-ItemProperty -LiteralPath $c.Key -Name Other).Other -eq 'keep me') 'neighbour entry kept'
+  Ok (Test-Path (Join-Path $c.Cfg 'config.yaml')) 'the Bar files are untouched'
+  $again = Install-Island $c '-Uninstall'
+  Ok ($again.Code -eq 0) 'uninstalling when nothing is installed is fine'
+  $back = Install-Island $c
+  Ok ($back.Code -eq 0 -and $null -ne (Run-Value $c.Key)) 'install after uninstall works'
+}
+
+Test 'island: a running copy of the app is stopped before it is replaced' {
+  $c = New-IslandCase 'running'
+  New-Item -ItemType Directory -Path $c.Dir | Out-Null
+  # A real program under the install name, so the script has a process to find and stop.
+  $dst = Join-Path $c.Dir 'island.exe'
+  Copy-Item "$env:WINDIR\System32\timeout.exe" $dst
+  $p = Start-Process -FilePath $dst -ArgumentList '/t','60','/nobreak' -PassThru -WindowStyle Hidden
+  Start-Sleep -Milliseconds 500
+  [IO.File]::WriteAllText($c.Exe, 'fake island v3')
+  $r = Install-Island $c
+  $p.Refresh()
+  Ok ($r.Code -eq 0 -and $p.HasExited) 'the old process was stopped'
+  Ok ((Read $dst) -eq 'fake island v3') 'and the file replaced'
+  if (-not $p.HasExited) { $p.Kill() }
+}
+
+Test 'island: the real Run key was never touched by the tests' {
+  Ok ((Run-Value $RealRun) -eq $RealBefore) 'HKCU Run\PineIsland is what it was'
+}
+
 Test 'repo holds no secret' {
   $tracked = & git -C $Repo ls-files --cached --others --exclude-standard
   $hits = @()
@@ -333,6 +440,7 @@ Test "the tests left the repo files untouched" {
 }
 
 Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $TestHive -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host ""
 Write-Host "$script:pass passed, $script:fail failed"
 if ($script:fail -gt 0) { exit 1 }
