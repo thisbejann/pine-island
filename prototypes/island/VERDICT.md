@@ -7,4 +7,6 @@ Rejected: A (popover below the island) and C (side panel on the right).
 
 Lyric style: **Line**, the whole current line in rose (karaoke sweep rejected).
 
-Still open: which scheme v1 defaults to change.
+Defaults: nothing playing hides the island completely; paused dims it; volume, weather and clock as in scheme v1.
+
+Still open: the tray layout.
