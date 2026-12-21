@@ -98,8 +98,15 @@ check("<span class='dot'>" in label, "the dot is a span with class 'dot' (YASB m
 dot = [p for s, p in rules(r"^\.power-menu-widget \.dot$")]
 check(len(dot) == 1, "a '.power-menu-widget .dot' rule styles it (a '.label .dot' rule never matches)")
 if dot:
-    check(dot[0].get("color", "").lower() == "#ebbcba", "the dot is rose #ebbcba")
-    check(re.fullmatch(r"([4-9]|10)px", dot[0].get("font-size", "")) is not None, "the dot is small (4-10px)")
+    # The dot is the label's rounded background, not the glyph: the Nerd Font circle's ink is
+    # wider than its advance, so Qt clipped it. The glyph itself is hidden.
+    check(dot[0].get("background-color", "").lower() == "#ebbcba", "the dot is a rose #ebbcba background")
+    check(dot[0].get("color", "").lower() == "transparent", "the clipped glyph is hidden (color: transparent)")
+    size = {dot[0].get(k) for k in ("min-width", "max-width", "min-height", "max-height")}
+    check(len(size) == 1 and re.fullmatch(r"([4-9]|10)px", size.pop() or "") is not None,
+          "the dot is a fixed small square (4-10px)")
+    side = int(re.match(r"\d+", dot[0].get("min-width", "0")).group())
+    check(dot[0].get("border-radius") == f"{side // 2}px", "its radius is half its side, so it is a circle")
 check(not rules(r"\.label \.dot"), "no dead '.label .dot' rule")
 
 print("vertical centring (issue #18)")
