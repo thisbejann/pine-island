@@ -417,10 +417,12 @@
   border-radius: 6px;
 }
 
-tooltip,
+/* YASB's tooltip is a QLabel with class "tooltip" (and "dark" in dark mode), so it needs the
+   class selector. A raised surface keeps it readable over popups, which use the base colour. */
+.tooltip,
 QToolTip {
-  background-color: #191724;
-  color: #908caa;
+  background-color: #26233a;
+  color: #e0def4;
   border: 1px solid #403d52;
   border-radius: 8px;
   padding: 6px 10px;
