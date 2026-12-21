@@ -76,6 +76,9 @@ if runs:
     check(ink(a + 2, a + 30, LAVENDER, 12) is None, "name chip: no white-lavender blob before the name")
     if dot:
         check(dot[1] - dot[0] + 1 <= 10, f"name chip: the dot is small ({dot[1] - dot[0] + 1} px high)")
+        xs = [x for x in range(a + 4, a + 22) for y in range(dot[0], dot[1] + 1) if near(px[x, y], ROSE, 24)]
+        w, h = max(xs) - min(xs) + 1, dot[1] - dot[0] + 1
+        check(w >= h, f"name chip: the dot is round, not clipped ({w} px wide, {h} px high)")
 if len(runs) >= 3 and args.weather != "any":
     gold = ink(runs[2][0] + 4, runs[2][1] - 4, GOLD, 30) is not None
     check(gold == (args.weather == "shown"), f"status: weather is {'shown' if gold else 'hidden'}")
