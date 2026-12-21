@@ -31,11 +31,19 @@
   padding: 0 12px 0 6px;
 }
 /* YASB turns <span class='dot'> into its own QLabel whose class is "dot": a sibling of
-   .label, not a child (the old ".label .dot" rule never matched, so the dot stayed white). */
+   .label, not a child (the old ".label .dot" rule never matched, so the dot stayed white).
+   The circle is the label's own rounded background, not the glyph: the Nerd Font circle's ink
+   is wider than its advance, so Qt clipped its right edge flat. The glyph stays, hidden. */
 .power-menu-widget .dot {
-  color: #ebbcba;
+  color: transparent;
+  background-color: #ebbcba;
   font-size: 8px;
-  padding: 0 0 0 12px;
+  min-width: 8px;
+  max-width: 8px;
+  min-height: 8px;
+  max-height: 8px;
+  border-radius: 4px;
+  margin: 0 0 0 12px;
 }
 
 /* ---------- tray: one ... pill, icons in a grid popup ---------- */
