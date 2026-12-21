@@ -43,3 +43,17 @@ _Avoid_: unsynced lyrics, text lyrics
 **Lyric line**:
 The one line of synced lyrics that matches the playback position of the **Current session**.
 _Avoid_: lyric, caption
+
+### Distribution
+
+**Setup**:
+The one entry point that installs the whole theme on a PC: the **Prerequisites**, the **Bar**, the **Island app** and the **Taskbar** styling. Run again, it updates an installed theme.
+_Avoid_: installer, bootstrap, install script
+
+**Release**:
+A numbered, downloadable bundle of the theme with a ready-built **Island app**, published for people who have no copy of the source.
+_Avoid_: build, package, drop
+
+**Prerequisites**:
+The third-party tools the theme runs on: YASB, Windhawk with its two taskbar mods, and the JetBrainsMono Nerd Font.
+_Avoid_: dependencies, requirements
