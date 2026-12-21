@@ -179,6 +179,12 @@
 .power-menu-compact .button .icon {
   color: #e0def4;
 }
+/* Fixed-width icon column with a gap before the label, so the labels line up. */
+.power-menu-popup .button .icon,
+.power-menu-compact .button .icon {
+  min-width: 18px;
+  padding-right: 10px;
+}
 .power-menu-popup .button.shutdown .icon,
 .power-menu-popup .button.shutdown .label,
 .power-menu-compact .button.shutdown .icon,
