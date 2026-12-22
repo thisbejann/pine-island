@@ -168,13 +168,6 @@ function Test-LinkedTo([string]$Path, [string]$Source) {
   return $false
 }
 
-# Strips spaces and one pair of surrounding quotes.
-function Get-Unquoted([string]$v) {
-  $v = $v.Trim()
-  if ($v.Length -ge 2 -and ($v[0] -eq '"' -or $v[0] -eq "'") -and $v[-1] -eq $v[0]) { $v = $v.Substring(1, $v.Length - 2).Trim() }
-  return $v
-}
-
 # A YAML value written on one line, decoded. $null for anything this cannot read for certain.
 function Get-Scalar([string]$text) {
   $t = $text.Trim()
@@ -224,15 +217,16 @@ function Get-ConfigValue([string]$ConfigFile, $Item) {
 }
 
 # The value of a variable in .env (quotes stripped, not unescaped), or $null when unset or empty.
-# Like dotenv, the last assignment wins.
+# Read as dotenv does: comments after whitespace or a closing quote are not the value; the last assignment wins.
 function Get-EnvValue([string]$EnvFile, [string]$Name) {
   if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) { return $null }
   $value = $null
   foreach ($line in [IO.File]::ReadAllLines($EnvFile)) {
-    $m = [regex]::Match($line, "^\s*(?:export\s+)?$Name\s*=\s*(?<v>.*)$")
+    $m = [regex]::Match($line, "^\s*(?:export\s+)?$Name\s*=(?<v>.*)$")
     if ($m.Success) {
       $v = $m.Groups['v'].Value
-      $value = if ($v.StartsWith('#')) { $null } else { Get-Unquoted $v }
+      $q = [regex]::Match($v, '^\s*(?:"(?<v>(?:\\.|[^"\\])*)"|''(?<v>(?:\\.|[^''\\])*)'')')
+      $value = if ($q.Success) { $q.Groups['v'].Value.Trim() } else { ($v -replace '\s+#.*$', '').Trim() }
     }
   }
   if ($value) { return $value }

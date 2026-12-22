@@ -410,6 +410,25 @@ Test 'personal: the last assignment in .env is the one that counts, as for doten
   Ok ([regex]::Matches((Read "$c\.env"), 'PINE_ISLAND_NAME').Count -eq 1) 'one line remains'
 }
 
+Test 'personal: a line dotenv reads as empty is filled, one it reads as a value is kept' {
+  $lines = @(
+    @{ Id = 'comment'; Text = ' # unset'; Empty = $true }
+    @{ Id = 'quoted-comment'; Text = "'' # unset"; Empty = $true }
+    @{ Id = 'dquoted-comment'; Text = '""  #x'; Empty = $true }
+    @{ Id = 'hash-value'; Text = '#x'; Empty = $false }
+    @{ Id = 'value-comment'; Text = 'Kept # home'; Empty = $false }
+    @{ Id = 'quoted-hash'; Text = "'a # b' # c"; Empty = $false }
+  )
+  foreach ($l in $lines) {
+    $c = Join-Path (New-Case "dotenv-$($l.Id)") 'yasb'; Seed-Personal $c
+    [IO.File]::WriteAllText("$c\.env", "PINE_ISLAND_NAME=$($l.Text)`r`n")
+    if ($HasDotenv) { Ok ([string]::IsNullOrEmpty((Read-Dotenv $c).PINE_ISLAND_NAME) -eq $l.Empty) "$($l.Id): dotenv agrees" }
+    Run-Install $c $Mode | Out-Null
+    $want = if ($l.Empty) { "'Testname'" } else { $l.Text }
+    Ok ((Env-Text $c 'PINE_ISLAND_NAME') -ceq $want) "$($l.Id): $(if ($l.Empty) { 'filled' } else { 'kept' })"
+  }
+}
+
 Test 'personal: nothing to recover warns by variable name and writes no value' {
   $rc = New-RepoCopy 'nothing'; $inst = Join-Path $rc 'install.ps1'
   $c = Join-Path (Split-Path (Split-Path $rc)) 'yasb'
