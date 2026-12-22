@@ -7,7 +7,8 @@ apps-only taskbar.
 
 `setup.ps1` installs the bar and the island app. It does not yet install these:
 
-- [YASB](https://github.com/amnweb/yasb) 2.0.9 (`winget install AmN.yasb --version 2.0.9`)
+- [YASB](https://github.com/amnweb/yasb) 2.0.9 (`winget install AmN.yasb --version 2.0.9`, then
+  `winget pin add AmN.yasb --version 2.0.9` so an upgrade doesn't replace it)
 - [Windhawk](https://windhawk.net), with the mods **Windows 11 Taskbar Styler** and **Taskbar Background Helper**
 - JetBrainsMono Nerd Font (`winget install DEVCOM.JetBrainsMonoNerdFont`)
 - The [Rust toolchain](https://rustup.rs), to build the island app

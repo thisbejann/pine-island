@@ -269,6 +269,13 @@ Test 'release without island.exe fails before touching anything' {
   Ok ((Read "$($c.Cfg)\config.yaml") -eq $Own -and -not (Test-Path $c.Dir)) 'nothing changed'
 }
 
+Test 'a wrong -IslandExe fails before touching anything' {
+  $c = New-Case 'badexe'; Seed-Own $c
+  $r = Run-Setup $c '-NonInteractive -IslandExe nope.exe'
+  Ok ($r.Code -ne 0 -and $r.Out -match 'No Island app at nope.exe') 'fails and says why'
+  Ok ((Read "$($c.Cfg)\config.yaml") -eq $Own -and (Backups $c).Count -eq 0 -and -not (Test-Path $c.Dir)) 'nothing changed'
+}
+
 Test 'checkout: links the Bar, builds with cargo, and -Uninstall restores the earlier config' {
   $c = New-Case 'checkout' -Checkout; Seed-Own $c
   $bin = Join-Path $Root 'checkout\bin'

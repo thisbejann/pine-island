@@ -118,6 +118,8 @@ if ($Uninstall) {
   return
 }
 
+# Before anything changes: install.ps1 only looks at the exe after it has replaced the Bar files.
+if ($IslandExe -and -not (Test-Path -LiteralPath $IslandExe -PathType Leaf)) { throw "No Island app at $IslandExe (-IslandExe)." }
 $version = 'unknown'
 if ($Checkout) {
   $manifest = Join-Path $Root 'crates\island\Cargo.toml'
