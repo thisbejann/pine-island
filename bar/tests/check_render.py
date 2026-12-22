@@ -63,7 +63,7 @@ for (a, b), name in zip(runs, names):
     rows = [y for y in range(H) if near(px[col, y], PILL, 6) or near(px[col, y], HOVER, 6)]
     top, bottom = min(rows), max(rows)
     check(top == TOP and bottom - top + 1 == HEIGHT, f"{name}: pill is {bottom - top + 1} px high, {top} px from the top")
-    # The name chip is measured on its dot: the j in "jann" has a descender that skews the text.
+    # The name chip is measured on its dot: a descender in the name would skew the text's box.
     span = ink(a + 4, a + 22) if name == "name chip" else ink(a + 6, b - 5)
     if span:
         pad_top, pad_bottom = span[0] - top, bottom - span[1]

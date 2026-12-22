@@ -5,8 +5,11 @@
 .DESCRIPTION
   1. Backs up the existing config folder to a sibling "<name>.backup-<timestamp>" folder
      (only when something in it is not already ours; never overwritten, never emptied).
-  2. Writes <ConfigDir>\.env with YASB_WEATHER_API_KEY, taken from the old config (or from an
-     earlier backup). An existing non-empty key in .env is kept. The key is never printed.
+  2. Writes <ConfigDir>\.env with YASB_WEATHER_API_KEY, YASB_WEATHER_LOCATION (the city) and
+     PINE_ISLAND_NAME (the name chip), taken from the old config (or from an earlier backup; the
+     city only from a backup of a Pine Island config, the one that was in use). A non-empty value
+     already in .env is kept. A value that cannot be found is not guessed: the
+     script warns and names the variable to set. No value is ever printed.
   3. Links <ConfigDir>\config.yaml and styles.css to the files in this repo
      (symlink; falls back to a hard link when symlinks need elevation).
 
@@ -59,7 +62,19 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 
-$KeyName = 'YASB_WEATHER_API_KEY'
+$Weather = 'yasb.weather.WeatherWidget'
+# The personal values config.yaml reads from .env: where each one sat in an older config.
+# Pattern cuts the value out of a longer option; Quote writes it so that dotenv reads it literally.
+# OursOnly: a backup counts only when it is a Pine Island config (it has the name chip's dot), because
+# another config's value may differ from what the Bar has been showing.
+$Dot = '<span class=[''"]dot[''"]>'
+$Personal = @(
+  @{ Env = 'YASB_WEATHER_API_KEY'; What = 'weather API key'; Widget = $Weather; Option = 'api_key'; Pattern = $null; Quote = $false; OursOnly = $false }
+  @{ Env = 'YASB_WEATHER_LOCATION'; What = 'weather city'; Widget = $Weather; Option = 'location'; Pattern = $null; Quote = $true; OursOnly = $true }
+  # Only a label shaped like Pine Island's name chip (the dot, then the name) is known to hold a name.
+  @{ Env = 'PINE_ISLAND_NAME'; What = 'name for the name chip'; Widget = 'yasb.power_menu.PowerMenuWidget'; Option = 'label'
+     Pattern = "^\s*$Dot[^<]*</span>(?<v>[^<]*)$"; Quote = $true; OursOnly = $false }
+)
 $Files = @('config.yaml', 'styles.css')
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
@@ -153,39 +168,68 @@ function Test-LinkedTo([string]$Path, [string]$Source) {
   return $false
 }
 
-# Strips spaces and one pair of surrounding quotes.
-function Get-Unquoted([string]$v) {
-  $v = $v.Trim()
-  if ($v.Length -ge 2 -and ($v[0] -eq '"' -or $v[0] -eq "'") -and $v[-1] -eq $v[0]) { $v = $v.Substring(1, $v.Length - 2).Trim() }
-  return $v
+# A YAML value written on one line, decoded. $null for anything this cannot read for certain.
+function Get-Scalar([string]$text) {
+  $t = $text.Trim()
+  $m = [regex]::Match($t, '^"(?<v>(?:\\.|[^"\\])*)"\s*(?:#.*)?$')
+  if ($m.Success) {
+    $v = $m.Groups['v'].Value
+    $escape = '\\(?:u(?<h>[0-9A-Fa-f]{4})|(?<c>[\\"/]))'
+    if ([regex]::Replace($v, $escape, '').Contains('\')) { return $null }
+    return [regex]::Replace($v, $escape, {
+        param($e)
+        if ($e.Groups['h'].Success) { [string][char][Convert]::ToInt32($e.Groups['h'].Value, 16) } else { $e.Groups['c'].Value }
+      })
+  }
+  $m = [regex]::Match($t, "^'(?<v>(?:''|[^'])*)'\s*(?:#.*)?$")
+  if ($m.Success) { return $m.Groups['v'].Value.Replace("''", "'") }
+  $t = ($t -replace '(^|\s+)#.*$', '')
+  # An unclosed quote, a block or flow value, an anchor, alias, tag or null.
+  if ($t -match '^["''|>&*!{\[%@`]' -or $t -match '^(~|null)$') { return $null }
+  return $t
 }
 
-# The literal api_key of the weather widget in a YASB config, or $null. Never logs the value.
-# Other widgets (AI chat, ...) have api_key fields too: only one whose nearest preceding type: is the weather widget counts.
-function Get-ConfigKey([string]$ConfigFile) {
+# The literal value of one option of one widget type in a YASB config, or $null. Never logs the value.
+# Other widgets (AI chat, ...) have the same option names: only one whose nearest preceding type: is $Widget counts.
+function Get-ConfigValue([string]$ConfigFile, $Item) {
   if (-not (Test-HasContent $ConfigFile)) { return $null }
   $type = ''
   foreach ($line in [IO.File]::ReadAllLines($ConfigFile)) {
     $t = [regex]::Match($line, '^\s*type:\s*(?<v>.*)$')
-    if ($t.Success) { $type = Get-Unquoted ($t.Groups['v'].Value -replace '\s+#.*$', ''); continue }
-    $m = [regex]::Match($line, '^\s*api_key:\s*(?:"(?<v>[^"]*)"|''(?<v>[^'']*)''|(?<v>[^#]*))')
-    if (-not $m.Success -or $type -ne 'yasb.weather.WeatherWidget') { continue }
-    $v = $m.Groups['v'].Value.Trim()
-    if (-not $v -or $v -eq '0' -or $v -eq 'env' -or $v.StartsWith('$env:') -or $v.StartsWith('${')) { return $null }
+    if ($t.Success) { $type = Get-Scalar $t.Groups['v'].Value; continue }
+    $m = [regex]::Match($line, "^\s*$($Item.Option):\s*(?<v>.*)$")
+    if (-not $m.Success -or $type -ne $Item.Widget) { continue }
+    $v = Get-Scalar $m.Groups['v'].Value
+    if ($v -and $Item.Pattern) {
+      $p = [regex]::Match($v, $Item.Pattern)
+      # Another widget of the same type (a plain power button) may come first: keep looking.
+      if (-not $p.Success) { continue }
+      $v = $p.Groups['v'].Value
+    }
+    if (-not $v) { return $null }
+    $v = $v.Trim()
+    # Placeholders and YASB's "unset" defaults are not values; ${...} would be expanded by dotenv, and
+    # a trailing backslash would escape the closing quote.
+    if (-not $v -or $v -eq '0' -or $v -eq 'env' -or $v -match '\$env:|\$\{|[\x00-\x1f]|\\$') { return $null }
     return $v
   }
   return $null
 }
 
-function Get-EnvKey([string]$EnvFile) {
+# The value of a variable in .env (quotes stripped, not unescaped), or $null when unset or empty.
+# Read as dotenv does: comments after whitespace or a closing quote are not the value; the last assignment wins.
+function Get-EnvValue([string]$EnvFile, [string]$Name) {
   if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) { return $null }
+  $value = $null
   foreach ($line in [IO.File]::ReadAllLines($EnvFile)) {
-    $m = [regex]::Match($line, "^\s*$KeyName\s*=\s*(?<v>.*)$")
+    $m = [regex]::Match($line, "^\s*(?:export\s+)?$Name\s*=(?<v>.*)$")
     if ($m.Success) {
-      $v = Get-Unquoted $m.Groups['v'].Value
-      if ($v) { return $v }
+      $v = $m.Groups['v'].Value
+      $q = [regex]::Match($v, '^\s*(?:"(?<v>(?:\\.|[^"\\])*)"|''(?<v>(?:\\.|[^''\\])*)'')')
+      $value = if ($q.Success) { $q.Groups['v'].Value.Trim() } else { ($v -replace '\s+#.*$', '').Trim() }
     }
   }
+  if ($value) { return $value }
   return $null
 }
 
@@ -196,17 +240,18 @@ function New-BackupPath([string]$Dir) {
   return $p
 }
 
-function Set-EnvKey([string]$EnvFile, [string]$Value) {
+# $Text is what goes after "NAME=", already quoted if it needs to be.
+function Set-EnvLine([string]$EnvFile, [string]$Name, [string]$Text) {
   $lines = New-Object System.Collections.Generic.List[string]
   $done = $false
   if (Test-Path -LiteralPath $EnvFile -PathType Leaf) {
     foreach ($line in [IO.File]::ReadAllLines($EnvFile)) {
-      if ($line -match "^\s*$KeyName\s*=") {
-        if (-not $done) { $lines.Add("$KeyName=$Value"); $done = $true }
+      if ($line -match "^\s*(?:export\s+)?$Name\s*=") {
+        if (-not $done) { $lines.Add("$Name=$Text"); $done = $true }
       } else { $lines.Add($line) }
     }
   }
-  if (-not $done) { $lines.Add("$KeyName=$Value") }
+  if (-not $done) { $lines.Add("$Name=$Text") }
   if (Test-Path -LiteralPath $EnvFile) { (Get-Item -LiteralPath $EnvFile -Force).IsReadOnly = $false }
   # No BOM: a BOM would hide the first variable name from dotenv.
   [IO.File]::WriteAllText($EnvFile, (($lines -join "`r`n") + "`r`n"), $Utf8NoBom)
@@ -240,21 +285,21 @@ foreach ($f in $Files) {
 }
 $envFile = Join-Path $ConfigDir '.env'
 
-# ---------------------------------------------------------------- key (read before anything is touched)
-$key = Get-EnvKey $envFile
-if (-not $key) {
-  foreach ($f in $todo) {
-    if ($f -eq 'config.yaml') { $key = Get-ConfigKey (Join-Path $ConfigDir 'config.yaml') }
-  }
-}
-if (-not $key) {
-  $parent = Split-Path $ConfigDir
-  $leaf = Split-Path $ConfigDir -Leaf
-  $backups = @(Get-ChildItem -LiteralPath $parent -Directory -Filter "$leaf.backup-*" -Force -ErrorAction SilentlyContinue |
-      Sort-Object LastWriteTime -Descending)
-  foreach ($b in $backups) {
-    $key = Get-ConfigKey (Join-Path $b.FullName 'config.yaml')
-    if ($key) { break }
+# ---------------------------------------------------------------- personal values (read before anything is touched)
+$parent = Split-Path $ConfigDir
+$leaf = Split-Path $ConfigDir -Leaf
+# The current config first, then the backups, newest first.
+$oldConfigs = @(Join-Path $ConfigDir 'config.yaml') + @(
+  Get-ChildItem -LiteralPath $parent -Directory -Filter "$leaf.backup-*" -Force -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending | ForEach-Object { Join-Path $_.FullName 'config.yaml' })
+$found = @{}
+foreach ($item in $Personal) {
+  if (Get-EnvValue $envFile $item.Env) { continue }
+  foreach ($old in $oldConfigs) {
+    if ($item.OursOnly -and $old -ne $oldConfigs[0] -and
+      -not ((Test-HasContent $old) -and [IO.File]::ReadAllText($old) -match $Dot)) { continue }
+    $v = Get-ConfigValue $old $item
+    if ($v) { $found[$item.Env] = @{ Value = $v; From = $old }; break }
   }
 }
 
@@ -303,14 +348,20 @@ if ($hasUserContent) {
 }
 
 # ---------------------------------------------------------------- .env
-if ($key) {
-  if ((Get-EnvKey $envFile) -ne $key) { Set-EnvKey $envFile $key; Write-Host "Wrote $KeyName to $envFile" }
-} elseif (-not (Test-Path -LiteralPath $envFile)) {
-  Set-EnvKey $envFile ''
-  Write-Warning "No weather API key found. Put it in $envFile as $KeyName=..."
-} elseif (-not (Get-EnvKey $envFile)) {
-  Write-Warning "No weather API key found. Put it in $envFile as $KeyName=..."
+foreach ($item in $Personal) {
+  $name = $item.Env
+  if ($found.ContainsKey($name)) {
+    $text = $found[$name].Value
+    # Single quotes: dotenv then keeps spaces, commas and # as written, and only \\ and \' are escapes.
+    if ($item.Quote) { $text = "'" + $text.Replace('\', '\\').Replace("'", "\'") + "'" }
+    Set-EnvLine $envFile $name $text
+    Write-Host "Wrote $name to $envFile (from $($found[$name].From))"
+  } elseif (-not (Get-EnvValue $envFile $name)) {
+    if ($name -eq 'YASB_WEATHER_API_KEY' -and -not (Test-Path -LiteralPath $envFile)) { Set-EnvLine $envFile $name '' }
+    Write-Warning "No $($item.What) found. Put it in $envFile as $name=..., then quit and start YASB."
+  }
 }
+if ($found.Count -gt 0) { Write-Host 'YASB reads .env only when it starts: quit and start YASB if it is running.' }
 
 # ---------------------------------------------------------------- links
 $used = @()

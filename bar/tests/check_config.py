@@ -157,6 +157,12 @@ raw = (BAR / "config.yaml").read_text(encoding="utf-8")
 check(widgets["weather"]["options"]["api_key"] == "$env:YASB_WEATHER_API_KEY", "API key is read from .env")
 check(not re.search(r"(?mi)^\s*(api_key|token|password|secret)\s*:\s*(?!\"\$env:)\S", raw), "no literal credential in config.yaml")
 
+print("no personal value in the repo")
+# Exact forms: any name or city written into the config fails one of these.
+check(widgets["name"]["options"]["label"] == "<span class='dot'>\uf111</span> $env:PINE_ISLAND_NAME",
+      "name chip reads $env:PINE_ISLAND_NAME and holds no name")
+check(widgets["weather"]["options"]["location"] == "env", "weather location is \"env\" (YASB_WEATHER_LOCATION) and holds no city")
+
 print("style")
 for color in ("#302d47", "#ebbcba", "#e0def4"):
     check(color in css.lower(), f"stylesheet uses {color}")

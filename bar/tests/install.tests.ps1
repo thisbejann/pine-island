@@ -59,9 +59,31 @@ function Is-Linked([string]$p, [string]$src) {
   $n = & fsutil hardlink list $p
   return (@($n | ForEach-Object { $_.Trim() }) -contains ($src.Substring(2)))
 }
-function Env-Key([string]$cfg) {
-  $m = [regex]::Match((Read (Join-Path $cfg '.env')), 'YASB_WEATHER_API_KEY=(.*)')
-  if ($m.Success) { $m.Groups[1].Value.Trim() } else { $null }
+# The text after "NAME=" in .env, as written (quotes included).
+function Env-Text([string]$cfg, [string]$name = 'YASB_WEATHER_API_KEY') {
+  $m = [regex]::Match((Read (Join-Path $cfg '.env')), "(?m)^$name=(.*?)\r?$")
+  if ($m.Success) { $m.Groups[1].Value } else { $null }
+}
+
+# The old config as Pine Island (or a user) had it: name chip label and weather city, each as raw YAML.
+function Seed-Personal([string]$dir, [string]$label = '"<span class=''dot''>\uf111</span> Testname"',
+  [string]$location = '"Testville, Nowhereland"') {
+  Seed-Config $dir
+  $f = Join-Path $dir 'config.yaml'
+  [IO.File]::WriteAllText($f, (Read $f) + "      location: $location`r`n  name:`r`n    type: `"yasb.power_menu.PowerMenuWidget`"`r`n    options:`r`n      label: $label`r`n")
+}
+# What YASB sees: the .env file read by python-dotenv, the library YASB loads it with.
+$Python = Get-Command python -ErrorAction SilentlyContinue
+$HasDotenv = $false
+if ($Python) {
+  $ErrorActionPreference = 'Continue'; & python -c 'import dotenv' 2>$null; $HasDotenv = ($LASTEXITCODE -eq 0); $ErrorActionPreference = 'Stop'
+}
+if (-not $HasDotenv -and $env:CI) { Write-Host 'FAIL: CI must have python-dotenv'; exit 1 }
+if (-not $HasDotenv) { Write-Host 'note: python-dotenv unavailable; the dotenv read-back checks are skipped' }
+function Read-Dotenv([string]$cfg) {
+  # ensure_ascii keeps the pipe to PowerShell free of code-page damage.
+  $json = & python -c 'import json,sys; from dotenv import dotenv_values; print(json.dumps(dotenv_values(sys.argv[1])))' (Join-Path $cfg '.env')
+  $json | ConvertFrom-Json
 }
 
 # Symlinks need Developer Mode or elevation. CI has them; a plain local shell may not.
@@ -85,7 +107,7 @@ Test 'fresh install over an existing config' {
   Ok ($b.Count -eq 1) 'exactly one backup'
   Ok ((Read "$($b[0].FullName)\config.yaml") -match 'old-config') 'backup holds the old config'
   Ok ((Read "$($b[0].FullName)\styles.css") -match 'old-config') 'backup holds the old stylesheet'
-  Ok ((Env-Key $c) -eq $FakeKey) '.env holds the key from the old config'
+  Ok ((Env-Text $c) -eq $FakeKey) '.env holds the key from the old config'
   Ok (-not ($r.Out -match [regex]::Escape($FakeKey))) 'the key is never printed'
   Ok ((Read "$c\config.yaml") -notmatch [regex]::Escape($FakeKey)) 'installed config holds no key'
 }
@@ -98,7 +120,7 @@ Test 're-running three times never touches the backup' {
   1..3 | ForEach-Object { $r = Run-Install $c $Mode; Ok ($r.Code -eq 0) "re-run $_ exits 0" }
   Ok ((Backups $c).Count -eq 1) 'still exactly one backup'
   Ok ((Read "$b1\config.yaml") -eq $before -and $before -match 'old-config') 'backup content unchanged and still the original'
-  Ok ((Env-Key $c) -eq $FakeKey) '.env key unchanged'
+  Ok ((Env-Text $c) -eq $FakeKey) '.env key unchanged'
   Ok ((Run-Install $c $Mode).Out -match 'Already installed') 'reports already installed'
 }
 
@@ -111,7 +133,7 @@ Test 'user swaps in a new real config later: new backup, old backup kept' {
   Ok ($b.Count -eq 2) 'a second backup is made'
   Ok (@($b | Where-Object { (Read "$($_.FullName)\config.yaml") -match 'old-config' }).Count -eq 1) 'first backup still holds the original'
   Ok (@($b | Where-Object { (Read "$($_.FullName)\config.yaml") -match 'second-config' }).Count -eq 1) 'second backup holds the swapped config'
-  Ok ((Env-Key $c) -eq $FakeKey) 'the key is kept when the new config has none'
+  Ok ((Env-Text $c) -eq $FakeKey) 'the key is kept when the new config has none'
 }
 
 Test 'backup name already taken (stale backup)' {
@@ -151,14 +173,14 @@ Test 'old config without an api_key' {
   $r = Run-Install $c $Mode
   Ok ($r.Code -eq 0) 'exits 0'
   Ok ((Backups $c).Count -eq 1) 'still backed up'
-  Ok ([string]::IsNullOrEmpty((Env-Key $c))) '.env key is empty'
+  Ok ([string]::IsNullOrEmpty((Env-Text $c))) '.env key is empty'
   Ok ($r.Out -match 'No weather API key') 'warns'
 }
 
 Test 'old config already reads the key from the environment' {
   $c = Join-Path (New-Case 'envref') 'yasb'; Seed-Config $c '"$env:YASB_WEATHER_API_KEY"'
   $r = Run-Install $c $Mode
-  Ok ([string]::IsNullOrEmpty((Env-Key $c))) 'the placeholder is not copied in as a key'
+  Ok ([string]::IsNullOrEmpty((Env-Text $c))) 'the placeholder is not copied in as a key'
 }
 
 Test 'only the weather widget api_key is taken, quoted # kept' {
@@ -168,7 +190,7 @@ Test 'only the weather widget api_key is taken, quoted # kept' {
   [IO.File]::WriteAllText("$c\config.yaml", $cfg); [IO.File]::WriteAllText("$c\styles.css", '/* x */')
   $r = Run-Install $c $Mode
   Ok ($r.Code -eq 0) 'exits 0'
-  Ok ((Env-Key $c) -eq "ab#cd-$FakeKey") '.env holds the weather key, whole, not the other widget key'
+  Ok ((Env-Text $c) -eq "ab#cd-$FakeKey") '.env holds the weather key, whole, not the other widget key'
   Ok (-not ($r.Out -match 'OTHER-WIDGET-KEY|ab#cd')) 'no key printed'
 }
 
@@ -176,7 +198,7 @@ Test 'a key already in .env wins and survives' {
   $c = Join-Path (New-Case 'envwins') 'yasb'; Seed-Config $c
   [IO.File]::WriteAllText("$c\.env", "OTHER=1`r`nYASB_WEATHER_API_KEY=ENVKEY-777`r`n")
   Run-Install $c $Mode | Out-Null
-  Ok ((Env-Key $c) -eq 'ENVKEY-777') 'existing key kept'
+  Ok ((Env-Text $c) -eq 'ENVKEY-777') 'existing key kept'
   Ok ((Read "$c\.env") -match 'OTHER=1') 'other variables kept'
 }
 
@@ -185,7 +207,7 @@ Test 'a deleted .env is restored from the backup' {
   Run-Install $c $Mode | Out-Null
   Remove-Item "$c\.env" -Force
   Run-Install $c $Mode | Out-Null
-  Ok ((Env-Key $c) -eq $FakeKey) 'key recovered from the backup'
+  Ok ((Env-Text $c) -eq $FakeKey) 'key recovered from the backup'
 }
 
 Test '.env has no byte-order mark' {
@@ -239,7 +261,7 @@ Test 'read-only .env' {
   $c = Join-Path (New-Case 'readonlyenv') 'yasb'; Seed-Config $c
   [IO.File]::WriteAllText("$c\.env", 'YASB_WEATHER_API_KEY='); (Get-Item "$c\.env").IsReadOnly = $true
   $r = Run-Install $c $Mode
-  Ok ($r.Code -eq 0 -and (Env-Key $c) -eq $FakeKey) 'key written into a read-only .env'
+  Ok ($r.Code -eq 0 -and (Env-Text $c) -eq $FakeKey) 'key written into a read-only .env'
 }
 
 Test 'paths with spaces, run from another working directory' {
@@ -251,7 +273,7 @@ Test 'paths with spaces, run from another working directory' {
   $r = Run-Install $c $Mode $elsewhere (Join-Path $copy 'install.ps1')
   Ok ($r.Code -eq 0) 'exits 0'
   Ok (Is-Linked "$c\config.yaml" (Join-Path $copy 'config.yaml')) 'linked to the copied repo, not the cwd'
-  Ok ((Env-Key $c) -eq $FakeKey) '.env written'
+  Ok ((Env-Text $c) -eq $FakeKey) '.env written'
   $r2 = Run-Install $c $Mode $elsewhere (Join-Path $copy 'install.ps1')
   Ok ($r2.Out -match 'Already installed') 'idempotent with spaces too'
 }
@@ -310,6 +332,142 @@ Test 'a hard link broken by git or an editor is healed without a pointless backu
   $r = Run-Install $c 'HardLink' $Root $inst
   Ok ($r.Code -eq 0 -and (Is-Linked "$c\config.yaml" (Join-Path $rc 'config.yaml'))) 'link restored'
   Ok ((Backups $c).Count -eq 1) 'no extra backup of an identical copy'
+}
+
+# ---------------------------------------------------------------- name and city
+Test 'personal: .env gains the name and the city from the old config, nothing is printed' {
+  $c = Join-Path (New-Case 'personal') 'yasb'; Seed-Personal $c
+  $r = Run-Install $c $Mode
+  Ok ($r.Code -eq 0) 'exits 0'
+  Ok ((Env-Text $c 'PINE_ISLAND_NAME') -ceq "'Testname'") '.env holds the name'
+  Ok ((Env-Text $c 'YASB_WEATHER_LOCATION') -ceq "'Testville, Nowhereland'") '.env holds the city, quoted'
+  Ok ((Env-Text $c) -eq $FakeKey) 'and the key as before'
+  Ok ($r.Out -notmatch "Testname|Testville|Nowhereland|$FakeKey") 'no value is printed'
+  Ok ($r.Out -match 'Wrote PINE_ISLAND_NAME' -and $r.Out -match 'Wrote YASB_WEATHER_LOCATION') 'names what it wrote'
+  $before = Read "$c\.env"
+  $r2 = Run-Install $c $Mode
+  Ok ((Read "$c\.env") -ceq $before -and $r2.Out -notmatch 'Wrote |WARNING') 're-running writes and warns nothing'
+  if ($HasDotenv) {
+    $d = Read-Dotenv $c
+    Ok ($d.PINE_ISLAND_NAME -ceq 'Testname' -and $d.YASB_WEATHER_LOCATION -ceq 'Testville, Nowhereland') 'dotenv reads them back'
+  }
+}
+
+Test 'personal: values already in .env are kept' {
+  $c = Join-Path (New-Case 'personalkept') 'yasb'; Seed-Personal $c
+  $mine = "OTHER=1`r`nPINE_ISLAND_NAME=Keptname`r`nexport YASB_WEATHER_LOCATION=`"Kept City`"`r`n"
+  [IO.File]::WriteAllText("$c\.env", $mine)
+  $r = Run-Install $c $Mode
+  Ok ((Read "$c\.env").StartsWith($mine)) 'every existing line is untouched'
+  Ok ((Env-Text $c) -eq $FakeKey) 'the missing key is still added'
+  Ok ($r.Out -notmatch 'Keptname|Kept City|Testname|Testville') 'no value is printed'
+}
+
+Test 'personal: an empty value in .env counts as missing' {
+  $c = Join-Path (New-Case 'personalempty') 'yasb'; Seed-Personal $c
+  [IO.File]::WriteAllText("$c\.env", "PINE_ISLAND_NAME=`r`nYASB_WEATHER_LOCATION=''`r`n")
+  Run-Install $c $Mode | Out-Null
+  Ok ((Env-Text $c 'PINE_ISLAND_NAME') -ceq "'Testname'" -and (Env-Text $c 'YASB_WEATHER_LOCATION') -ceq "'Testville, Nowhereland'") 'both filled'
+  Ok ([regex]::Matches((Read "$c\.env"), 'PINE_ISLAND_NAME|YASB_WEATHER_LOCATION').Count -eq 2) 'in place, no duplicate lines'
+}
+
+Test 'personal: recovered from a backup when the live config already reads the environment' {
+  # The owner's case: config.yaml is linked into the checkout and a pull brought the new content.
+  $rc = New-RepoCopy 'pulled'; $inst = Join-Path $rc 'install.ps1'
+  $c = Join-Path (Split-Path (Split-Path $rc)) 'yasb'; Seed-Personal "$c.backup-20260101-000000"; New-Item -ItemType Directory -Path $c | Out-Null
+  $how = if ($CanSymlink) { 'SymbolicLink' } else { 'HardLink' }
+  foreach ($n in 'config.yaml', 'styles.css') { New-Item -ItemType $how -Path (Join-Path $c $n) -Target (Join-Path $rc $n) | Out-Null }
+  $r = Run-Install $c $Mode $Root $inst
+  Ok ($r.Code -eq 0) 'exits 0'
+  Ok ((Env-Text $c 'PINE_ISLAND_NAME') -ceq "'Testname'" -and (Env-Text $c 'YASB_WEATHER_LOCATION') -ceq "'Testville, Nowhereland'") 'taken from the backup'
+  Ok ($r.Out -match 'backup-20260101-000000') 'says which file it came from'
+}
+
+Test 'personal: a backup of another config gives no city (it may not be what the Bar showed)' {
+  $rc = New-RepoCopy 'foreign-backup'; $inst = Join-Path $rc 'install.ps1'
+  $c = Join-Path (Split-Path (Split-Path $rc)) 'yasb'
+  New-Item -ItemType Directory -Path $c | Out-Null; Copy-Item "$rc\config.yaml", "$rc\styles.css" $c
+  Seed-Personal "$c.backup-20260101-000000" '"\uf011"' '"Othertown"'
+  $r = Run-Install $c 'HardLink' $Root $inst
+  Ok ($r.Code -eq 0 -and (Read "$c\.env") -notmatch 'YASB_WEATHER_LOCATION') 'city not written'
+  Ok ($r.Out -match 'YASB_WEATHER_LOCATION=') 'warns instead'
+  Ok ((Env-Text $c) -eq $FakeKey) 'the key is still recovered from it, as before'
+}
+
+Test 'personal: an earlier power button does not hide the name chip' {
+  $c = Join-Path (New-Case 'twobuttons') 'yasb'; Seed-Personal $c
+  $f = "$c\config.yaml"
+  [IO.File]::WriteAllText($f, "widgets:`r`n  power:`r`n    type: `"yasb.power_menu.PowerMenuWidget`"`r`n    options:`r`n      label: `"\uf011`"`r`n" + ((Read $f) -replace '(?m)^widgets:\r\n', ''))
+  Run-Install $c $Mode | Out-Null
+  Ok ((Env-Text $c 'PINE_ISLAND_NAME') -ceq "'Testname'") 'the name is found'
+}
+
+Test 'personal: the last assignment in .env is the one that counts, as for dotenv' {
+  $c = Join-Path (New-Case 'lastwins') 'yasb'; Seed-Personal $c
+  [IO.File]::WriteAllText("$c\.env", "PINE_ISLAND_NAME=Earlier`r`nPINE_ISLAND_NAME=`r`n")
+  Run-Install $c $Mode | Out-Null
+  Ok ((Env-Text $c 'PINE_ISLAND_NAME') -ceq "'Testname'") 'the effectively empty name is filled'
+  Ok ([regex]::Matches((Read "$c\.env"), 'PINE_ISLAND_NAME').Count -eq 1) 'one line remains'
+}
+
+Test 'personal: a line dotenv reads as empty is filled, one it reads as a value is kept' {
+  $lines = @(
+    @{ Id = 'comment'; Text = ' # unset'; Empty = $true }
+    @{ Id = 'quoted-comment'; Text = "'' # unset"; Empty = $true }
+    @{ Id = 'dquoted-comment'; Text = '""  #x'; Empty = $true }
+    @{ Id = 'hash-value'; Text = '#x'; Empty = $false }
+    @{ Id = 'value-comment'; Text = 'Kept # home'; Empty = $false }
+    @{ Id = 'quoted-hash'; Text = "'a # b' # c"; Empty = $false }
+  )
+  foreach ($l in $lines) {
+    $c = Join-Path (New-Case "dotenv-$($l.Id)") 'yasb'; Seed-Personal $c
+    [IO.File]::WriteAllText("$c\.env", "PINE_ISLAND_NAME=$($l.Text)`r`n")
+    if ($HasDotenv) { Ok ([string]::IsNullOrEmpty((Read-Dotenv $c).PINE_ISLAND_NAME) -eq $l.Empty) "$($l.Id): dotenv agrees" }
+    Run-Install $c $Mode | Out-Null
+    $want = if ($l.Empty) { "'Testname'" } else { $l.Text }
+    Ok ((Env-Text $c 'PINE_ISLAND_NAME') -ceq $want) "$($l.Id): $(if ($l.Empty) { 'filled' } else { 'kept' })"
+  }
+}
+
+Test 'personal: nothing to recover warns by variable name and writes no value' {
+  $rc = New-RepoCopy 'nothing'; $inst = Join-Path $rc 'install.ps1'
+  $c = Join-Path (Split-Path (Split-Path $rc)) 'yasb'
+  # The new config itself, and a stock-style backup: placeholders and a label that is not Pine Island's.
+  New-Item -ItemType Directory -Path $c | Out-Null; Copy-Item "$rc\config.yaml", "$rc\styles.css" $c
+  Seed-Personal "$c.backup-20260101-000000" '"\uf011 Power"' '"env"'
+  $r = Run-Install $c 'HardLink' $Root $inst
+  Ok ($r.Code -eq 0) 'exits 0'
+  Ok ($r.Out -match 'PINE_ISLAND_NAME=' -and $r.Out -match 'YASB_WEATHER_LOCATION=') 'warns, naming both variables'
+  Ok ((Read "$c\.env") -notmatch 'PINE_ISLAND_NAME|YASB_WEATHER_LOCATION') 'neither is written'
+}
+
+Test 'personal: awkward values survive dotenv, unreadable ones are not written' {
+  $e = [string][char]0xE3
+  $cases = @(
+    @{ Id = 'apostrophe'; Label = '"<span class=''dot''>\uf111</span> O''Testy # 1"'; City = "'N''Testville, Nowhereland'"
+       Name = "O'Testy # 1"; Place = "N'Testville, Nowhereland" }
+    @{ Id = 'escapes'; Label = '"<span class=''dot''>\uf111</span> Jo\u00e3o \"T\""'; City = 'Testville City   # home'
+       Name = "Jo${e}o `"T`""; Place = 'Testville City' }
+    @{ Id = 'dollar'; Label = '''<span class="dot">x</span>  A$B  '''; City = '"Back\\slash, $5"'; Name = 'A$B'; Place = 'Back\slash, $5' }
+    @{ Id = 'unclosed'; Label = '"<span class=''dot''>\uf111</span> Broken'; City = '"Broken'; Name = $null; Place = $null }
+    @{ Id = 'unknown'; Label = '"<span class=''dot''>\uf111</span> A\x41"'; City = '${TEST_CITY}'; Name = $null; Place = $null }
+    @{ Id = 'trailing'; Label = '''<span class="dot">x</span> Testname\'''; City = '''Testville\'''; Name = $null; Place = $null }
+    @{ Id = 'markup'; Label = '"<span class=''dot''>\uf111</span> <b>Bold</b>"'; City = '"$env:OTHER"'; Name = $null; Place = $null }
+    @{ Id = 'blank'; Label = '"<span class=''dot''>\uf111</span> "'; City = '""'; Name = $null; Place = $null }
+  )
+  foreach ($k in $cases) {
+    $c = Join-Path (New-Case "awkward-$($k.Id)") 'yasb'; Seed-Personal $c $k.Label $k.City
+    $r = Run-Install $c $Mode
+    Ok ($r.Code -eq 0) "$($k.Id): exits 0"
+    if ($null -eq $k.Name) {
+      Ok ((Read "$c\.env") -notmatch 'PINE_ISLAND_NAME|YASB_WEATHER_LOCATION') "$($k.Id): nothing written"
+      Ok ($r.Out -match 'PINE_ISLAND_NAME=' -and $r.Out -match 'YASB_WEATHER_LOCATION=') "$($k.Id): warns"
+    } elseif ($HasDotenv) {
+      $d = Read-Dotenv $c
+      Ok ($d.PINE_ISLAND_NAME -ceq $k.Name) "$($k.Id): dotenv reads the name back exactly"
+      Ok ($d.YASB_WEATHER_LOCATION -ceq $k.Place) "$($k.Id): dotenv reads the city back exactly"
+    }
+  }
 }
 
 # ---------------------------------------------------------------- Island app + Run key

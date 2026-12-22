@@ -21,7 +21,8 @@ jobs:
       - name: Install linters
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pyyaml yamllint
+          # python-dotenv at YASB 2.0.9's version: the install tests read .env back with it.
+          python -m pip install pyyaml yamllint python-dotenv==1.2.4
           npm install --no-save stylelint@16
       - name: YAML lint
         run: python -m yamllint -c .yamllint.yaml bar
