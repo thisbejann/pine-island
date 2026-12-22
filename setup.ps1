@@ -320,8 +320,8 @@ if ($wanted.Count -gt 0 -or $applyTaskbar) {
     $what = @($wanted); if ($applyTaskbar) { $what += 'the Taskbar settings' }
     $problems.Add("Administrator rights were not given, so these were skipped: $($what -join ', ').")
   }
-  Update-Path
 }
+Update-Path
 
 if (-not $SkipPrerequisites) {
   $now = (& $Prerequisites -Detect @machine).Yasb.State

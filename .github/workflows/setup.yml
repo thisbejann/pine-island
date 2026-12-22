@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "setup.ps1"
+      - "prerequisites.ps1"
       - "bar/**"
       - "windhawk/**"
       - "tests/**"
@@ -15,6 +16,7 @@ on:
   pull_request:
     paths:
       - "setup.ps1"
+      - "prerequisites.ps1"
       - "bar/**"
       - "windhawk/**"
       - "tests/**"
@@ -39,3 +41,6 @@ jobs:
       - name: Setup smoke test (temp folders, stub yasbc, the release Island app)
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/setup.tests.ps1 -IslandExe target/release/island.exe
+      - name: Prerequisites and Taskbar tests (stub winget, elevation and Windhawk; throw-away HKCU keys)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/prerequisites.tests.ps1

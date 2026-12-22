@@ -14,6 +14,8 @@ Win+D (show desktop) are Windows hotkeys and work without the tray.
 
 ## Apply
 
+`setup.ps1` does all of this. To apply by hand:
+
 1. In Windhawk, install **Windows 11 Taskbar Styler** and **Taskbar Background Helper** if they are not there
    yet (the script stops and says so). Taskbar Clock Customization is optional: its file only disables it, so
    the script skips it with a note when it isn't installed.
@@ -35,7 +37,11 @@ powershell -ExecutionPolicy Bypass -File windhawk\apply.ps1 -Restore "$env:LOCAL
 ```
 
 This deletes each backed-up mod's `Settings` key and re-imports the export, so stale entries of the new
-settings are gone and the old enabled state returns.
+settings are gone and the old enabled state returns. A mod that is no longer installed is skipped.
+
+`setup.ps1 -Uninstall` restores each mod from the oldest backup that has it, which holds its settings from
+before Pine Island. `apply.ps1 -Check` writes nothing and needs no elevation: exit code 0 means applying
+would change nothing, 3 that it would, 4 that a required mod is missing.
 
 ## Settings file format
 
