@@ -26,11 +26,11 @@ bars:
     # crates/island-core/src/lib.rs (mod bar); CI fails when they disagree.
     dimensions:
       width: "100%"
-      height: 33
+      height: 24
     padding:
-      top: 5
+      top: 3
       left: 10
-      bottom: 5
+      bottom: 3
       right: 10
     widgets:
       left:

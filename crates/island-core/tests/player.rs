@@ -11,7 +11,7 @@ use island_core::*;
 fn a_click_grows_the_island_into_the_player_over_280_ms() {
     let mut h = Harness::new();
     h.play_with_lyrics(ms(0), LRC);
-    assert_eq!(h.island.view().size(), (420.0, 33.0));
+    assert_eq!(h.island.view().size(), (420.0, 24.0));
     assert!(
         h.island.view().player.is_none(),
         "closed: no Player content"
@@ -76,7 +76,7 @@ fn escape_and_an_outside_click_shrink_it_back() {
         );
         assert!(!h.island.player_open(), "{close:?}");
         h.finish_morph();
-        assert_eq!(h.island.view().size(), (420.0, 33.0), "{close:?}");
+        assert_eq!(h.island.view().size(), (420.0, 24.0), "{close:?}");
         assert!(h.island.view().player.is_none(), "{close:?}");
     }
 }

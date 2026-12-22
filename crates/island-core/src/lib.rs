@@ -53,11 +53,11 @@ pub struct Rect {
 /// pills sit centred in the reserved band.
 pub mod bar {
     /// Gap between the top of the screen and the Bar's pills: `padding.top` in the config.
-    pub const TOP: f32 = 5.0;
+    pub const TOP: f32 = 3.0;
     /// Height of the pills and of the Bar window: `dimensions.height` in the config.
-    pub const HEIGHT: f32 = 33.0;
+    pub const HEIGHT: f32 = 24.0;
     /// Gap between the bottom of the pills and the reserved area's edge: `padding.bottom`.
-    pub const BOTTOM: f32 = 5.0;
+    pub const BOTTOM: f32 = 3.0;
     /// Everything from the top edge of the screen to `BOTTOM` below the pills. A maximized
     /// window starts here; the Solid strip covers it.
     pub const RESERVED_HEIGHT: f32 = TOP + HEIGHT + BOTTOM;
@@ -70,13 +70,13 @@ pub mod island {
     pub const TOP: f32 = super::bar::TOP;
     pub const RADIUS: f32 = 6.0;
     pub const BORDER: f32 = 1.0;
-    pub const COVER: f32 = 23.0;
+    pub const COVER: f32 = 16.0;
     pub const COVER_RADIUS: f32 = 4.0;
     /// Left edge of the cover, inside the border.
-    pub const COVER_LEFT: f32 = 5.0;
+    pub const COVER_LEFT: f32 = 4.0;
     pub const GAP: f32 = 10.0;
     pub const PADDING_RIGHT: f32 = 12.0;
-    pub const FONT_SIZE: f32 = 13.0;
+    pub const FONT_SIZE: f32 = 12.0;
     pub const FONT_FAMILY: &str = "JetBrainsMono Nerd Font";
 }
 

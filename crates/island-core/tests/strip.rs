@@ -132,13 +132,13 @@ fn the_strip_covers_exactly_the_bars_reserved_area_at_any_scale() {
             x: 0,
             y: 0,
             width: 2560,
-            height: 43
+            height: 30
         }
     );
-    // 150%: each part rounds on its own (8 + 50 + 8); the strip must never be shorter than the Island's bottom.
+    // 150%: each part rounds on its own (5 + 36 + 5); the strip must never be shorter than the Island's bottom.
     let r = strip_rect(monitor, 144);
     assert_eq!((r.x, r.y, r.width), (0, 0, 2560));
-    assert_eq!(r.height, 66); // 8 + 50 + 8
+    assert_eq!(r.height, 46);
     let island = island_rect(monitor, 144);
     assert!(r.height >= island.y + island.height);
     // A monitor that is not at the origin: the strip follows it.
@@ -149,7 +149,7 @@ fn the_strip_covers_exactly_the_bars_reserved_area_at_any_scale() {
         height: 1080,
     };
     let r = strip_rect(second, 120);
-    assert_eq!((r.x, r.y, r.width, r.height), (-1920, 200, 1920, 53));
+    assert_eq!((r.x, r.y, r.width, r.height), (-1920, 200, 1920, 38));
 }
 
 #[test]

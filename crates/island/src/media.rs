@@ -15,7 +15,7 @@ use windows::Graphics::Imaging::*;
 use windows::Media::Control::*;
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 
-/// Cover edge the adapter decodes to. The Island draws it at ~23 DIPs.
+/// Cover edge the adapter decodes to. The Island draws it at ~16 DIPs.
 const COVER_EDGE: u32 = 64;
 /// Bigger thumbnail streams, or images with a side longer than this, are not decoded.
 const MAX_THUMBNAIL_BYTES: u64 = 8 << 20;

@@ -236,5 +236,5 @@ fn the_collapsed_island_keeps_one_line() {
         long,
         "the Island's text is the whole line, for its own ellipsis"
     );
-    assert_eq!(h.island.view().size(), (420.0, 33.0));
+    assert_eq!(h.island.view().size(), (420.0, 24.0));
 }
