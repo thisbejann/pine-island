@@ -1,0 +1,41 @@
+name: Setup smoke test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "setup.ps1"
+      - "bar/**"
+      - "windhawk/**"
+      - "tests/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/setup.yml"
+  pull_request:
+    paths:
+      - "setup.ps1"
+      - "bar/**"
+      - "windhawk/**"
+      - "tests/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/setup.yml"
+
+jobs:
+  setup:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # YASB 2.0.9's version: the tests read .env back with it.
+      - run: python -m pip install python-dotenv==1.2.4
+      - run: cargo build --release -p island
+      - name: Setup smoke test (temp folders, stub yasbc, the release Island app)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/setup.tests.ps1 -IslandExe target/release/island.exe

@@ -12,27 +12,33 @@
      script warns and names the variable to set. No value is ever printed.
   3. Links <ConfigDir>\config.yaml and styles.css to the files in this repo
      (symlink; falls back to a hard link when symlinks need elevation).
+     With -LinkType Copy (what setup.ps1 uses outside a checkout) it copies them instead and records
+     the version and a hash of each copy in <IslandDir>\installed.json. On a later run a copy that
+     still matches its hash is replaced quietly; an edited one is backed up first. A link is always
+     replaced by a real file, never written through.
 
   4. Builds (or locates) the release Island app, copies it to %LOCALAPPDATA%\pine-island\island.exe
      (so a rebuild or a removed checkout never leaves the app without its file), registers that
      path in the per-user Run key so it starts at sign-in, and starts it now if it is not running.
      No binary is ever committed.
 
-  Safe to re-run: links that already point at this repo are left alone and no new backup is made;
-  the Run entry is rewritten only when it differs (a stale path is replaced).
+  Safe to re-run: links that already point at this repo (or copies that are already current) are left
+  alone and no new backup is made; the Run entry is rewritten only when it differs (a stale path is
+  replaced).
 
 .PARAMETER ConfigDir
   YASB config folder. Default: %YASB_CONFIG_HOME%, else %USERPROFILE%\.config\yasb.
 
 .PARAMETER LinkType
-  Auto (symlink, then hard link), Symlink, or HardLink.
+  Auto (symlink, then hard link), Symlink, HardLink, or Copy.
 
 .PARAMETER IslandExe
   The Island app to install. Default: build target\release\island.exe with cargo (when cargo is on
   PATH), else use the one already built.
 
 .PARAMETER IslandDir
-  Where the Island app is installed. Default: %LOCALAPPDATA%\pine-island.
+  Where the Island app is installed, and where installed.json lives. Default:
+  %LOCALAPPDATA%\pine-island.
 
 .PARAMETER RunKey
   Registry key holding the start-at-sign-in entry. Default: the per-user Run key. Tests point it at a
@@ -45,18 +51,34 @@
   Register the Island app but do not start it now.
 
 .PARAMETER Uninstall
-  Remove the Run entry, stop the installed Island app and delete it. The Bar's files are not touched.
+  Remove the Run entry, stop the installed Island app and delete it. The Bar's files are not touched
+  unless -RestoreConfig is also given.
+
+.PARAMETER RestoreConfig
+  With -Uninstall: put back the Bar config that was there before Pine Island (from its backup), or
+  remove config.yaml and styles.css when there was none, then delete installed.json. An edited Bar
+  file is backed up first. .env is kept.
+
+.PARAMETER Prompt
+  Ask for the name, city and weather key that could not be found (each can be skipped). The key is
+  not echoed.
+
+.PARAMETER Version
+  The version recorded in installed.json (copy mode).
 #>
 [CmdletBinding()]
 param(
   [string]$ConfigDir,
-  [ValidateSet('Auto', 'Symlink', 'HardLink')][string]$LinkType = 'Auto',
+  [ValidateSet('Auto', 'Symlink', 'HardLink', 'Copy')][string]$LinkType = 'Auto',
   [string]$IslandExe,
   [string]$IslandDir,
   [string]$RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run',
   [switch]$SkipIsland,
   [switch]$NoStart,
-  [switch]$Uninstall
+  [switch]$Uninstall,
+  [switch]$RestoreConfig,
+  [switch]$Prompt,
+  [string]$Version = 'unknown'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -90,6 +112,10 @@ $RunValue = 'PineIsland'
 if (-not $IslandDir) { $IslandDir = Join-Path $env:LOCALAPPDATA 'pine-island' }
 $IslandDir = [IO.Path]::GetFullPath($PSCmdlet.GetUnresolvedProviderPathFromPSPath($IslandDir)).TrimEnd('\')
 $InstalledExe = Join-Path $IslandDir 'island.exe'
+$StateFile = Join-Path $IslandDir 'installed.json'
+$envFile = Join-Path $ConfigDir '.env'
+$parent = Split-Path $ConfigDir
+$leaf = Split-Path $ConfigDir -Leaf
 
 # Island app processes running from $InstalledExe (a copy running from elsewhere is not ours to stop).
 function Get-IslandProcess {
@@ -101,31 +127,6 @@ function Get-IslandProcess {
 function Same-Path([string]$a, [string]$b) {
   [string]::Equals([IO.Path]::GetFullPath($a).TrimEnd('\'), [IO.Path]::GetFullPath($b).TrimEnd('\'), 'OrdinalIgnoreCase')
 }
-
-if ($Uninstall) {
-  if (Test-Path -LiteralPath $RunKey) {
-    if ($null -ne (Get-ItemProperty -LiteralPath $RunKey -Name $RunValue -ErrorAction SilentlyContinue)) {
-      Remove-ItemProperty -LiteralPath $RunKey -Name $RunValue
-      Write-Host "Removed $RunValue from $RunKey."
-    }
-  }
-  Get-IslandProcess | Stop-Process -Force
-  if (Test-Path -LiteralPath $InstalledExe) {
-    # The process may need a moment to let go of its file.
-    for ($i = 0; $i -lt 20; $i++) {
-      try { Remove-Item -LiteralPath $InstalledExe -Force -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 100 }
-    }
-  }
-  Write-Host 'Island app uninstalled.'
-  return
-}
-
-foreach ($f in $Files) {
-  if (-not (Test-Path -LiteralPath (Join-Path $SourceDir $f) -PathType Leaf)) {
-    throw "Missing $f next to the install script ($SourceDir)."
-  }
-}
-if ($ConfigDir -eq $SourceDir) { throw 'ConfigDir must not be the repo folder itself.' }
 
 # True when anything sits at $Path, a dangling symlink included (Test-Path says no to those).
 function Test-Entry([string]$Path) {
@@ -273,21 +274,240 @@ function New-FileLink([string]$Path, [string]$Source, [string]$Mode) {
   return 'hardlink'
 }
 
+# True when $Path is a symlink or one of several hard links: writing to it would change another file.
+function Test-IsLink([string]$Path) {
+  if (-not (Test-Entry $Path)) { return $false }
+  if ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) { return $true }
+  $names = @(& fsutil hardlink list $Path 2>$null | Where-Object { $_.Trim() })
+  return ($LASTEXITCODE -eq 0 -and $names.Count -gt 1)
+}
+
+function Test-SameBytes([string]$a, [string]$b) {
+  try { return [Convert]::ToBase64String([IO.File]::ReadAllBytes($a)) -eq [Convert]::ToBase64String([IO.File]::ReadAllBytes($b)) }
+  catch { return $false }
+}
+
+function Get-Sha256([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
+
+# installed.json as a hashtable @{ files; hasPrevious; previousBackup }. A missing or damaged file
+# records nothing, so every differing file counts as edited.
+function Get-State {
+  $state = @{ files = @{}; hasPrevious = $false; previousBackup = $null }
+  try {
+    $j = [IO.File]::ReadAllText($StateFile) | ConvertFrom-Json
+    if ($j.PSObject.Properties['files'] -and $j.files) {
+      foreach ($p in $j.files.PSObject.Properties) { $state.files[$p.Name] = [string]$p.Value }
+    }
+    if ($j.PSObject.Properties['previousBackup']) {
+      $state.hasPrevious = $true
+      if ($j.previousBackup) { $state.previousBackup = [string]$j.previousBackup }
+    }
+  } catch { }
+  return $state
+}
+
+# True when $Path still holds the bytes Setup copied there.
+function Test-AsRecorded($State, [string]$Name, [string]$Path) {
+  return ($State.files.ContainsKey($Name) -and (Test-HasContent $Path) -and (Get-Sha256 $Path) -eq $State.files[$Name])
+}
+
+function Test-PineConfig([string]$ConfigFile) {
+  # The name chip's dot, or the header line, which also covers versions from before the dot.
+  return ((Test-HasContent $ConfigFile) -and [IO.File]::ReadAllText($ConfigFile) -match "$Dot|(?m)^# Pine Island: the Bar")
+}
+
+# The newest backup that holds a config of the user's own, not one of Pine Island's.
+function Find-OwnBackup {
+  $pattern = '^' + [regex]::Escape($leaf) + '\.backup-\d{8}-\d{6}(-\d+)?$'
+  $all = @(Get-ChildItem -LiteralPath $parent -Directory -Force -ErrorAction SilentlyContinue |
+      Where-Object { $_.Name -match $pattern } | Sort-Object Name -Descending)
+  foreach ($d in $all) {
+    if (-not (Test-PineConfig (Join-Path $d.FullName 'config.yaml'))) { return $d.FullName }
+  }
+  return $null
+}
+
+# Copies the whole config folder to a new backup folder, checks the copies of $Names, returns its path.
+function New-ConfigBackup([string[]]$Names) {
+  $backup = New-BackupPath $ConfigDir
+  New-Item -ItemType Directory -Path $backup | Out-Null
+  # Item by item: Copy-Item follows a dangling symlink and fails; it has nothing to back up, so skip it.
+  foreach ($i in @(Get-ChildItem -LiteralPath $ConfigDir -Force)) {
+    if (-not $i.PSIsContainer -and -not (Test-HasContent $i.FullName)) { continue }
+    Copy-Item -LiteralPath $i.FullName -Destination (Join-Path $backup $i.Name) -Recurse -Force
+  }
+  foreach ($f in $Names) {
+    $orig = Join-Path $ConfigDir $f
+    if (Test-HasContent $orig) {
+      $copy = Join-Path $backup $f
+      # Copy-Item keeps a symlink as a link; the backup must hold the real bytes.
+      $ci = Get-Item -LiteralPath $copy -Force
+      if ($ci.Attributes -band [IO.FileAttributes]::ReparsePoint) { Remove-Item -LiteralPath $copy -Force }
+      elseif ($ci.IsReadOnly) { $ci.IsReadOnly = $false }
+      [IO.File]::WriteAllBytes($copy, [IO.File]::ReadAllBytes($orig))
+    }
+  }
+  # Verify before touching the original.
+  foreach ($f in $Names) {
+    $orig = Join-Path $ConfigDir $f
+    if ((Test-HasContent $orig) -and -not (Test-SameBytes $orig (Join-Path $backup $f))) {
+      throw "Backup of $f does not match the original; nothing was changed."
+    }
+  }
+  return $backup
+}
+
+# Replaces $Path with whatever $Make creates there. The old entry is moved aside first and put back if
+# $Make fails, so the folder is never left without a config; a link is moved, never written through.
+function Set-ConfigFile([string]$Path, [scriptblock]$Make) {
+  $aside = $null
+  if (Test-Entry $Path) {
+    # [IO.File] calls act on a symlink itself, so a dangling one (repo moved) is moved aside too.
+    $attr = [IO.File]::GetAttributes($Path)
+    if ($attr -band [IO.FileAttributes]::ReadOnly) { [IO.File]::SetAttributes($Path, $attr -bxor [IO.FileAttributes]::ReadOnly) }
+    $aside = "$Path.pine-old"
+    if (Test-Entry $aside) { [IO.File]::SetAttributes($aside, [IO.FileAttributes]::Normal); [IO.File]::Delete($aside) }
+    [IO.File]::Move($Path, $aside)
+  }
+  # finally, not catch: it also runs on Ctrl+C.
+  $done = $false
+  try { & $Make; $done = $true }
+  finally {
+    if ($aside -and $done) { [IO.File]::Delete($aside) }
+    elseif ($aside) {
+      if (Test-Entry $Path) { [IO.File]::Delete($Path) }
+      [IO.File]::Move($aside, $Path)
+    }
+  }
+}
+
+# A value the user types for one of $Personal, or $null to leave it unset. Never echoed back.
+function Read-Personal($Item) {
+  $secret = $Item.Env -eq 'YASB_WEATHER_API_KEY'
+  $question = "$($Item.What) (Enter to skip)"
+  $default = $null
+  if ($Item.Env -eq 'PINE_ISLAND_NAME') {
+    $default = $env:USERNAME
+    $question = "$($Item.What) (Enter for '$default', - to skip)"
+  }
+  $question = $question.Substring(0, 1).ToUpper() + $question.Substring(1)
+  try {
+    if ([Console]::IsInputRedirected) {
+      # Read-Host echoes piped input, and -AsSecureString hangs on it.
+      Write-Host "${question}:"
+      $v = [Console]::In.ReadLine()
+    } elseif ($secret) {
+      $secure = Read-Host $question -AsSecureString
+      $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+      try { $v = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr) }
+      finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
+    } else {
+      $v = Read-Host $question
+    }
+  } catch { return $null }
+  if ($null -eq $v) { return $null }
+  $v = ($v -replace '[\x00-\x1f]', '').Trim()
+  if ($default) {
+    if ($v -eq '-') { return $null }
+    if (-not $v) { $v = $default }
+  }
+  # dotenv expands ${...} even inside quotes, and there is no way to escape it.
+  if ($v.Contains('${')) { Write-Warning "The $($Item.What) cannot contain '`${'; skipped."; return $null }
+  if (-not $v) { return $null }
+  return $v
+}
+
+# Single quotes: dotenv then keeps spaces, commas and # as written, and only \\ and \' are escapes.
+function ConvertTo-EnvQuoted([string]$v) { "'" + $v.Replace('\', '\\').Replace("'", "\'") + "'" }
+
+function Restore-Config {
+  $state = Get-State
+  $config = Join-Path $ConfigDir 'config.yaml'
+  $ours = (Test-Path -LiteralPath $StateFile) -or (Test-PineConfig $config) -or
+    (Test-LinkedTo $config (Join-Path $SourceDir 'config.yaml'))
+  if (-not $ours) { Write-Host "The Bar config in $ConfigDir is not Pine Island's; left as it is."; return }
+  New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
+
+  $from = $state.previousBackup
+  # A recorded null means there was nothing before; no record, or a backup since deleted, means search.
+  if (-not $state.hasPrevious -or ($from -and -not (Test-Path -LiteralPath $from))) { $from = Find-OwnBackup }
+
+  $edited = @()
+  foreach ($f in $Files) {
+    $cur = Join-Path $ConfigDir $f
+    $src = Join-Path $SourceDir $f
+    if ((Test-HasContent $cur) -and -not (Test-LinkedTo $cur $src) -and -not (Test-SameBytes $cur $src) -and
+      -not (Test-AsRecorded $state $f $cur)) { $edited += $f }
+  }
+  if ($edited.Count -gt 0) {
+    $backup = New-ConfigBackup $Files
+    Write-Host "You had edited $($edited -join ', '); backed up to $backup"
+  }
+
+  foreach ($f in $Files) {
+    $dst = Join-Path $ConfigDir $f
+    $old = if ($from) { Join-Path $from $f } else { $null }
+    if ($old -and (Test-HasContent $old)) {
+      Set-ConfigFile $dst { [IO.File]::WriteAllBytes($dst, [IO.File]::ReadAllBytes($old)) }
+    } else {
+      # Deleting a link removes only this name, never the file it points at.
+      Set-ConfigFile $dst { }
+    }
+  }
+  if ($from -and -not (Test-Path -LiteralPath $envFile) -and (Test-Path -LiteralPath (Join-Path $from '.env'))) {
+    Copy-Item -LiteralPath (Join-Path $from '.env') -Destination $envFile
+  }
+  if ($from) { Write-Host "Restored the Bar config from $from" }
+  else { Write-Host "No earlier config to restore; removed $($Files -join ' and ') from $ConfigDir." }
+  if (Test-Path -LiteralPath $StateFile) { Remove-Item -LiteralPath $StateFile -Force }
+}
+
+if ($Uninstall) {
+  if (Test-Path -LiteralPath $RunKey) {
+    if ($null -ne (Get-ItemProperty -LiteralPath $RunKey -Name $RunValue -ErrorAction SilentlyContinue)) {
+      Remove-ItemProperty -LiteralPath $RunKey -Name $RunValue
+      Write-Host "Removed $RunValue from $RunKey."
+    }
+  }
+  Get-IslandProcess | Stop-Process -Force
+  if (Test-Path -LiteralPath $InstalledExe) {
+    # The process may need a moment to let go of its file.
+    for ($i = 0; $i -lt 20; $i++) {
+      try { Remove-Item -LiteralPath $InstalledExe -Force -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 100 }
+    }
+  }
+  Write-Host 'Island app uninstalled.'
+  if ($RestoreConfig) { Restore-Config }
+  return
+}
+
+foreach ($f in $Files) {
+  if (-not (Test-Path -LiteralPath (Join-Path $SourceDir $f) -PathType Leaf)) {
+    throw "Missing $f next to the install script ($SourceDir)."
+  }
+}
+if ($ConfigDir -eq $SourceDir) { throw 'ConfigDir must not be the repo folder itself.' }
+
 # ---------------------------------------------------------------- plan
 $created = -not (Test-Path -LiteralPath $ConfigDir)
 if ($created) { New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null }
 if (-not (Get-Item -LiteralPath $ConfigDir -Force).PSIsContainer) { throw "$ConfigDir is not a folder." }
 
+$copy = $LinkType -eq 'Copy'
+$state = Get-State
+$config = Join-Path $ConfigDir 'config.yaml'
+# A dangling link is what a moved or deleted checkout leaves behind.
+$wasPine = (Test-PineConfig $config) -or ((Test-Entry $config) -and -not (Test-HasContent $config))
 $todo = @()
 foreach ($f in $Files) {
   $dst = Join-Path $ConfigDir $f
-  if (-not (Test-LinkedTo $dst (Join-Path $SourceDir $f))) { $todo += $f }
+  $src = Join-Path $SourceDir $f
+  if ($copy) { $current = -not (Test-IsLink $dst) -and (Test-SameBytes $dst $src) }
+  else { $current = Test-LinkedTo $dst $src }
+  if (-not $current) { $todo += $f }
 }
-$envFile = Join-Path $ConfigDir '.env'
 
 # ---------------------------------------------------------------- personal values (read before anything is touched)
-$parent = Split-Path $ConfigDir
-$leaf = Split-Path $ConfigDir -Leaf
 # The current config first, then the backups, newest first.
 $oldConfigs = @(Join-Path $ConfigDir 'config.yaml') + @(
   Get-ChildItem -LiteralPath $parent -Directory -Filter "$leaf.backup-*" -Force -ErrorAction SilentlyContinue |
@@ -306,44 +526,15 @@ foreach ($item in $Personal) {
 # ---------------------------------------------------------------- backup
 $backup = $null
 $hasUserContent = $false
-# A file that is byte-for-byte the repo's own (a hard link that git or an editor broke) holds nothing to lose.
+# A file that is byte-for-byte the repo's own (a hard link that git or an editor broke), or a copy
+# nobody changed since Setup made it, holds nothing to lose.
 foreach ($f in $todo) {
   $cur = Join-Path $ConfigDir $f
-  if (Test-HasContent $cur) {
-    $same = $false
-    try { $same = [Convert]::ToBase64String([IO.File]::ReadAllBytes($cur)) -eq [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $SourceDir $f))) } catch { }
-    if (-not $same) { $hasUserContent = $true }
-  }
+  if ((Test-HasContent $cur) -and -not (Test-SameBytes $cur (Join-Path $SourceDir $f)) -and
+    -not ($copy -and (Test-AsRecorded $state $f $cur))) { $hasUserContent = $true }
 }
 if ($hasUserContent) {
-  $backup = New-BackupPath $ConfigDir
-  New-Item -ItemType Directory -Path $backup | Out-Null
-  # Item by item: Copy-Item follows a dangling symlink and fails; it has nothing to back up, so skip it.
-  foreach ($i in @(Get-ChildItem -LiteralPath $ConfigDir -Force)) {
-    if (-not $i.PSIsContainer -and -not (Test-HasContent $i.FullName)) { continue }
-    Copy-Item -LiteralPath $i.FullName -Destination (Join-Path $backup $i.Name) -Recurse -Force
-  }
-  foreach ($f in $todo) {
-    $orig = Join-Path $ConfigDir $f
-    if (Test-HasContent $orig) {
-      $copy = Join-Path $backup $f
-      # Copy-Item keeps a symlink as a link; the backup must hold the real bytes.
-      $ci = Get-Item -LiteralPath $copy -Force
-      if ($ci.Attributes -band [IO.FileAttributes]::ReparsePoint) { Remove-Item -LiteralPath $copy -Force }
-      elseif ($ci.IsReadOnly) { $ci.IsReadOnly = $false }
-      [IO.File]::WriteAllBytes($copy, [IO.File]::ReadAllBytes($orig))
-    }
-  }
-  # Verify before touching the original.
-  foreach ($f in $todo) {
-    $orig = Join-Path $ConfigDir $f
-    if (Test-HasContent $orig) {
-      $a = [IO.File]::ReadAllBytes($orig); $b2 = [IO.File]::ReadAllBytes((Join-Path $backup $f))
-      if ($a.Length -ne $b2.Length -or [Convert]::ToBase64String($a) -ne [Convert]::ToBase64String($b2)) {
-        throw "Backup of $f does not match the original; nothing was changed."
-      }
-    }
-  }
+  $backup = New-ConfigBackup $todo
   Write-Host "Backed up the old config to $backup"
 }
 
@@ -352,11 +543,16 @@ foreach ($item in $Personal) {
   $name = $item.Env
   if ($found.ContainsKey($name)) {
     $text = $found[$name].Value
-    # Single quotes: dotenv then keeps spaces, commas and # as written, and only \\ and \' are escapes.
-    if ($item.Quote) { $text = "'" + $text.Replace('\', '\\').Replace("'", "\'") + "'" }
+    if ($item.Quote) { $text = ConvertTo-EnvQuoted $text }
     Set-EnvLine $envFile $name $text
     Write-Host "Wrote $name to $envFile (from $($found[$name].From))"
   } elseif (-not (Get-EnvValue $envFile $name)) {
+    $typed = if ($Prompt) { Read-Personal $item } else { $null }
+    if ($typed) {
+      Set-EnvLine $envFile $name (ConvertTo-EnvQuoted $typed)
+      Write-Host "Wrote $name to $envFile"
+      continue
+    }
     if ($name -eq 'YASB_WEATHER_API_KEY' -and -not (Test-Path -LiteralPath $envFile)) { Set-EnvLine $envFile $name '' }
     Write-Warning "No $($item.What) found. Put it in $envFile as $name=..., then quit and start YASB."
   }
@@ -365,36 +561,29 @@ if ($found.Count -gt 0) { Write-Host 'YASB reads .env only when it starts: quit 
 
 # ---------------------------------------------------------------- links
 $used = @()
-foreach ($f in $Files) {
+foreach ($f in $todo) {
   $dst = Join-Path $ConfigDir $f
   $src = Join-Path $SourceDir $f
-  if ($todo -contains $f) {
-    # Move the old file aside, link, and put the old file back if linking fails: never leave the folder without a config.
-    $aside = $null
-    if (Test-Entry $dst) {
-      # [IO.File] calls act on a symlink itself, so a dangling one (repo moved) is moved aside too.
-      $attr = [IO.File]::GetAttributes($dst)
-      if ($attr -band [IO.FileAttributes]::ReadOnly) { [IO.File]::SetAttributes($dst, $attr -bxor [IO.FileAttributes]::ReadOnly) }
-      $aside = "$dst.pine-old"
-      if (Test-Entry $aside) { [IO.File]::SetAttributes($aside, [IO.FileAttributes]::Normal); [IO.File]::Delete($aside) }
-      [IO.File]::Move($dst, $aside)
-    }
-    # finally, not catch: it also runs on Ctrl+C.
-    $linked = $false
-    try { $used += New-FileLink $dst $src $LinkType; $linked = $true }
-    finally {
-      if ($aside -and $linked) { [IO.File]::Delete($aside) }
-      elseif ($aside) {
-        if (Test-Entry $dst) { [IO.File]::Delete($dst) }
-        [IO.File]::Move($aside, $dst)
-      }
-    }
-  }
+  if ($copy) { Set-ConfigFile $dst { [IO.File]::WriteAllBytes($dst, [IO.File]::ReadAllBytes($src)) } }
+  else { Set-ConfigFile $dst { $script:used += New-FileLink $dst $src $LinkType } }
 }
 if ($todo.Count -eq 0) { Write-Host 'Already installed; nothing to do.' }
+elseif ($copy) { Write-Host ("Copied {0}." -f ($todo -join ', ')) }
 else { Write-Host ("Linked {0} ({1})." -f ($todo -join ', '), (($used | Select-Object -Unique) -join ', ')) }
 if ($used -contains 'hardlink') {
   Write-Warning 'Hard links break when git replaces a file (checkout, pull). Re-run this script to heal them, or enable Developer Mode for symlinks.'
+}
+
+if ($copy) {
+  # What Uninstall puts back: the latest backup of a config that was the user's own.
+  $previous = if ($state.hasPrevious) { $state.previousBackup } elseif ($wasPine) { Find-OwnBackup } else { $null }
+  if ($backup -and -not (Test-PineConfig (Join-Path $backup 'config.yaml'))) { $previous = $backup }
+  $hashes = [ordered]@{}
+  foreach ($f in $Files) { $hashes[$f] = Get-Sha256 (Join-Path $SourceDir $f) }
+  $json = [ordered]@{ version = $Version; files = $hashes; previousBackup = $previous } | ConvertTo-Json
+  New-Item -ItemType Directory -Path $IslandDir -Force | Out-Null
+  [IO.File]::WriteAllText("$StateFile.new", $json, $Utf8NoBom)
+  Move-Item -LiteralPath "$StateFile.new" -Destination $StateFile -Force
 }
 
 # ---------------------------------------------------------------- Island app + Run key
