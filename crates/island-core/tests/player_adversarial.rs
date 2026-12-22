@@ -285,7 +285,7 @@ fn a_fullscreen_app_closes_the_player_and_it_comes_back_as_the_island() {
     h.media.fullscreen(false);
     let commands = h.pump();
     assert!(commands.contains(&Command::Show), "{commands:?}");
-    assert_eq!(h.island.view().size(), (420.0, 33.0));
+    assert_eq!(h.island.view().size(), (420.0, 24.0));
     assert!(h.island.view().player.is_none());
 }
 

@@ -233,14 +233,14 @@ fn island_window_sits_over_the_bar_and_quits_on_close() {
             width: r.right - r.left,
             height: r.bottom - r.top,
         };
-        // The prototype's Island: 420x33 DIPs, 10 DIPs from the top, centred.
+        // The prototype's Island: 420x24 DIPs, 3 DIPs from the top, centred.
         let px = |dips: f32| (dips * scale(dpi)).round() as i32;
         assert_eq!(
             (actual.width, actual.height),
-            (px(420.0), px(33.0)),
+            (px(420.0), px(24.0)),
             "{actual:?}"
         );
-        assert_eq!(actual.y, monitor.y + px(5.0), "{actual:?}");
+        assert_eq!(actual.y, monitor.y + px(3.0), "{actual:?}");
         let centre = monitor.x * 2 + monitor.width;
         assert!(
             (actual.x * 2 + actual.width - centre).abs() <= 1,
@@ -476,7 +476,7 @@ impl Rig {
 
     fn is_island_sized(&self) -> bool {
         let r = window_rect(self.hwnd);
-        (r.width, r.height) == (px(420.0), px(33.0))
+        (r.width, r.height) == (px(420.0), px(24.0))
     }
 
     fn is_player_sized(&self) -> bool {
@@ -557,7 +557,7 @@ fn a_click_opens_the_player_and_esc_closes_it_without_taking_the_focus() {
         (r.x * 2 + r.width - (monitor.x * 2 + monitor.width)).abs() <= 1,
         "the Player grows from the Island's centre: {r:?}"
     );
-    assert_eq!(r.y, monitor.y + px(5.0), "{r:?}");
+    assert_eq!(r.y, monitor.y + px(3.0), "{r:?}");
 
     press_escape();
     rig.wait_closed();
@@ -728,7 +728,7 @@ fn a_session_with_no_length_still_opens_a_player_and_its_seek_bar_is_inert() {
     press_escape();
     wait_for("the Player to shrink back", || {
         let r = window_rect(hwnd);
-        ((r.width, r.height) == (px(420.0), px(33.0))).then_some(())
+        ((r.width, r.height) == (px(420.0), px(24.0))).then_some(())
     });
     quit(island, hwnd);
 }

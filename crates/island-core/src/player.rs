@@ -233,7 +233,7 @@ pub fn ease(u: f32) -> f32 {
         let s = 1.0 - t;
         3.0 * s * s * t * a + 3.0 * s * t * t * b + t * t * t
     };
-    // The ends are exact: the Island at rest is exactly 420 by 33.
+    // The ends are exact: the Island at rest is exactly 420 by 24.
     if u <= 0.0 {
         return 0.0;
     }
