@@ -169,6 +169,44 @@ try {
     Ok (-not (Test-Path $bk)) 'no backup made'
   }
 
+  Test 'a missing mod that would only be disabled is skipped and the rest applies' {
+    Seed-Hive
+    Remove-Item -LiteralPath (Join-Path $Hive 'taskbar-clock-customization') -Recurse -Force
+    $bk = Join-Path $Root 'noclock'
+    $r = Run-Apply @('-SettingsDir', $SettingsDir, '-BackupDir', $bk)
+    Ok ($r.Code -eq 0) "exit 0 ($($r.Out.Trim()))"
+    Ok ($r.Out -match 'taskbar-clock-customization: not installed.*skipped') 'says it skipped the clock mod'
+    Ok ((Snapshot 'taskbar-clock-customization') -eq 'absent') 'no key is made for the missing mod'
+    foreach ($mod in 'windows-11-taskbar-styler', 'taskbar-background-helper') {
+      Ok ((Get-Value $mod 'SettingsChangeTime') -gt 1000) "$mod is applied"
+      Ok (Test-Path (Join-Path $bk "$mod.reg")) "$mod is backed up"
+    }
+    Ok (-not (Test-Path (Join-Path $bk 'taskbar-clock-customization.reg'))) 'no backup of the missing mod'
+    $again = Run-Apply @('-SettingsDir', $SettingsDir, '-BackupDir', (Join-Path $Root 'noclock2'))
+    Ok ($again.Code -eq 0 -and ([regex]::Matches($again.Out, 'already applied')).Count -eq 2) 'a second run changes nothing'
+  }
+
+  Test 'adversarial: a skipped mod does not excuse a missing mod with settings' {
+    Seed-Hive -withHelper $false
+    Remove-Item -LiteralPath (Join-Path $Hive 'taskbar-clock-customization') -Recurse -Force
+    $snap = Snapshot 'windows-11-taskbar-styler'
+    $bk = Join-Path $Root 'both'
+    $r = Run-Apply @('-SettingsDir', $SettingsDir, '-BackupDir', $bk)
+    Ok ($r.Code -ne 0 -and $r.Out -match "'taskbar-background-helper' is not installed") 'aborts, naming the mod with settings'
+    Ok ((Snapshot 'windows-11-taskbar-styler') -ceq $snap -and -not (Test-Path $bk)) 'nothing written'
+  }
+
+  Test 'adversarial: only disabling is skippable; a missing mod to be enabled aborts' {
+    Seed-Hive
+    $dir = Join-Path $Root 'enable only'; New-Item -ItemType Directory -Path $dir | Out-Null
+    [IO.File]::WriteAllText((Join-Path $dir 'not-there.json'), '{ "mod": "not-there", "disabled": false }')
+    $r = Run-Apply @('-SettingsDir', $dir, '-BackupDir', (Join-Path $Root 'enable-bk'))
+    Ok ($r.Code -ne 0 -and $r.Out -match 'not installed') 'aborts'
+    [IO.File]::WriteAllText((Join-Path $dir 'not-there.json'), '{ "mod": "not-there", "disabled": true }')
+    $r = Run-Apply @('-SettingsDir', $dir, '-BackupDir', (Join-Path $Root 'enable-bk'))
+    Ok ($r.Code -eq 0 -and -not (Test-Path (Join-Path $Root 'enable-bk'))) 'with every mod skipped it succeeds and backs up nothing'
+  }
+
   Test 'restore brings the old settings back' {
     Seed-Hive
     $mods = 'windows-11-taskbar-styler', 'taskbar-background-helper', 'taskbar-clock-customization'

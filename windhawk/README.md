@@ -14,7 +14,9 @@ Win+D (show desktop) are Windows hotkeys and work without the tray.
 
 ## Apply
 
-1. In Windhawk, install **Taskbar Background Helper** if it is not there yet (the script stops and says so).
+1. In Windhawk, install **Windows 11 Taskbar Styler** and **Taskbar Background Helper** if they are not there
+   yet (the script stops and says so). Taskbar Clock Customization is optional: its file only disables it, so
+   the script skips it with a note when it isn't installed.
 2. From an **elevated** PowerShell (Windhawk's store is under `HKLM\SOFTWARE\Windhawk`, see `RegistryKey` in
    `C:\Program Files\Windhawk\windhawk.ini`):
 
@@ -42,11 +44,13 @@ settings are gone and the old enabled state returns.
 ```
 
 `settings` keys are the names Windhawk stores (`controlStyles[3].styles[0]`, `color.red`, ...): strings become
-`REG_SZ`, integers `REG_DWORD`. Leave `settings` out to change only the enabled state.
+`REG_SZ`, integers `REG_DWORD`. Leave `settings` out to change only the enabled state. A file without
+`settings` and with `"disabled": true` doesn't need its mod to be installed; every other file does.
 
 ## Tests
 
 `powershell -NoProfile -File windhawk\tests\apply.tests.ps1` runs the real script against a throw-away key under
 HKCU (never Windhawk's own). It checks that apply writes exactly the files' settings, leaves other mods byte for
-byte alone, is idempotent, aborts before writing when a mod is missing, and restores a backup; plus regression
+byte alone, is idempotent, aborts before writing when a mod with settings is missing, skips a
+missing mod that would only be disabled, and restores a backup; plus regression
 checks that pin the apps-only style (tray and clock collapsed, solid `#191724` only when maximized).

@@ -8,7 +8,8 @@
 
   Apply (default):
     1. Checks that every mod in windhawk\settings is installed in Windhawk. Nothing is written when
-       one is missing (install Taskbar Background Helper from Windhawk's mod browser first).
+       one is missing (install Taskbar Background Helper from Windhawk's mod browser first). A file
+       that only disables its mod (no settings) is skipped with a note when that mod is missing.
     2. Does nothing, and says so, when the registry already matches the files (safe to re-run).
     3. Otherwise exports every mod it is about to change to <BackupDir>\<mod-id>.reg, then replaces
        the mod's Settings key and Disabled value, and bumps SettingsChangeTime so Windhawk reloads
@@ -111,14 +112,18 @@ try {
 
   $files = @(Get-ChildItem -LiteralPath $SettingsDir -Filter '*.json' | Sort-Object Name)
   if ($files.Count -eq 0) { throw "No settings files in $SettingsDir." }
-  $plan = foreach ($f in $files) {
+  $plan = @(foreach ($f in $files) {
     $want = Get-Desired $f.FullName
     $modKey = Join-Path $ModsKey $want.Mod
     if (-not (Test-Path -LiteralPath $modKey)) {
+      if ($want.Disabled -and $null -eq $want.Settings) {
+        Write-Host "$($want.Mod): not installed, nothing to disable; skipped."
+        continue
+      }
       throw "Mod '$($want.Mod)' is not installed in Windhawk. Install it from Windhawk's mod browser, then run this again."
     }
     [pscustomobject]@{ Want = $want; Key = $modKey; Same = (Test-Matches $want (Get-Current $modKey)) }
-  }
+  })
   $todo = @($plan | Where-Object { -not $_.Same })
   foreach ($p in $plan | Where-Object { $_.Same }) { Write-Host "$($p.Want.Mod): already applied." }
   if ($todo.Count -eq 0) { return }
