@@ -1,5 +1,6 @@
 # Pine Island: the Bar. Installed into %USERPROFILE%\.config\yasb by bar\install.ps1.
-# Secrets live in the gitignored .env next to this file (YASB loads it on start-up).
+# Secrets and personal values live in the gitignored .env next to this file (YASB loads it on start-up):
+# PINE_ISLAND_NAME, YASB_WEATHER_API_KEY, YASB_WEATHER_LOCATION.
 watch_stylesheet: true
 watch_config: true
 debug: false
@@ -45,7 +46,7 @@ widgets:
   name:
     type: "yasb.power_menu.PowerMenuWidget"
     options:
-      label: "<span class='dot'>\uf111</span> jann"
+      label: "<span class='dot'>\uf111</span> $env:PINE_ISLAND_NAME"
       uptime: true
       show_user: false
       menu_style: "popup"
@@ -139,9 +140,10 @@ widgets:
       # class ("sunnyDay", ... or "N/A" with no data), and styles.css shows only the ones with data.
       label: "<span>{icon}</span><span>{temp}</span>"
       label_alt: "<span>{icon}</span><span>feels {feelslike}  H {max_temp}  L {min_temp}</span>"
-      # The key comes from the .env file next to this config; the repo holds no secret.
+      # The key and the city come from the .env file next to this config; the repo holds neither.
       api_key: "$env:YASB_WEATHER_API_KEY"
-      location: "Cairo, Egypt"
+      # "env": YASB reads YASB_WEATHER_LOCATION.
+      location: "env"
       units: "metric"
       hide_decimal: true
       show_alerts: false
