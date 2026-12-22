@@ -68,11 +68,11 @@ $ConfigDir = [IO.Path]::GetFullPath($PSCmdlet.GetUnresolvedProviderPathFromPSPat
 if (-not $IslandDir) { $IslandDir = Join-Path $env:LOCALAPPDATA 'pine-island' }
 $IslandDir = [IO.Path]::GetFullPath($PSCmdlet.GetUnresolvedProviderPathFromPSPath($IslandDir)).TrimEnd('\')
 
-# A file downloaded in a browser is marked as from the internet. Build output and git's own files
-# never are, and there are thousands of them.
-Get-ChildItem -LiteralPath $Root -Force |
-  Where-Object { -not ($Checkout -and ('.git', 'target') -contains $_.Name) } |
-  ForEach-Object { if ($_.PSIsContainer) { Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Force } else { $_ } } |
+# A file downloaded in a browser is marked as from the internet. Only what a Release ships: someone
+# may have extracted the zip straight into their Downloads folder.
+'setup.ps1', 'island.exe', 'VERSION', 'bar', 'windhawk' | ForEach-Object { Join-Path $Root $_ } |
+  Where-Object { Test-Path -LiteralPath $_ } |
+  ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File -Force } |
   Unblock-File -ErrorAction SilentlyContinue
 
 # What a change means for a running YASB: these three files are all it reads from Setup.
@@ -86,7 +86,7 @@ function Get-Fingerprint([string[]]$Names) {
 function Test-YasbRunning { @(Get-Process -Name $YasbProcess -ErrorAction SilentlyContinue).Count -gt 0 }
 
 function Invoke-Yasbc($Command, [string]$Verb) {
-  & $Command.Source $Verb | Out-Host
+  & $Command.Source $Verb
   if ($LASTEXITCODE -ne 0) { Write-Warning "yasbc $Verb failed (exit code $LASTEXITCODE)." }
 }
 

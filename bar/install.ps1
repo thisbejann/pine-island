@@ -312,7 +312,8 @@ function Test-AsRecorded($State, [string]$Name, [string]$Path) {
 }
 
 function Test-PineConfig([string]$ConfigFile) {
-  return ((Test-HasContent $ConfigFile) -and [IO.File]::ReadAllText($ConfigFile) -match $Dot)
+  # The name chip's dot, or the header line, which also covers versions from before the dot.
+  return ((Test-HasContent $ConfigFile) -and [IO.File]::ReadAllText($ConfigFile) -match "$Dot|(?m)^# Pine Island: the Bar")
 }
 
 # The newest backup that holds a config of the user's own, not one of Pine Island's.
@@ -494,7 +495,9 @@ if (-not (Get-Item -LiteralPath $ConfigDir -Force).PSIsContainer) { throw "$Conf
 
 $copy = $LinkType -eq 'Copy'
 $state = Get-State
-$wasPine = Test-PineConfig (Join-Path $ConfigDir 'config.yaml')
+$config = Join-Path $ConfigDir 'config.yaml'
+# A dangling link is what a moved or deleted checkout leaves behind.
+$wasPine = (Test-PineConfig $config) -or ((Test-Entry $config) -and -not (Test-HasContent $config))
 $todo = @()
 foreach ($f in $Files) {
   $dst = Join-Path $ConfigDir $f

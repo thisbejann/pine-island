@@ -281,10 +281,12 @@ Test 'checkout: links the Bar, builds with cargo, and -Uninstall restores the ea
   Ok (@(& fsutil hardlink list "$($c.Cfg)\config.yaml" | Where-Object { $_.Trim() }).Count -eq 2) 'config.yaml is linked'
   Ok (-not (Test-Path "$($c.Dir)\installed.json")) 'no installed.json for a checkout'
   $source = (Get-FileHash "$($c.Src)\bar\config.yaml").Hash
+  # A newer backup of an older Pine Island config is not "what was there before".
+  Write-File "$($c.Cfg).backup-29990101-000000\config.yaml" "# Pine Island: the Bar. Installed by bar\install.ps1.`r`n"
   $r = Run-Setup $c '-Uninstall'
   Ok ($r.Code -eq 0 -and (Read "$($c.Cfg)\config.yaml") -eq $Own) 'the earlier config is back'
   Ok ((Get-FileHash "$($c.Src)\bar\config.yaml").Hash -eq $source) 'the checkout file was not written through'
-  Ok ((Backups $c).Count -eq 1) 'links were not backed up as edits'
+  Ok ((Backups $c).Count -eq 2) 'links were not backed up as edits'
 }
 
 Test 'the real Run key was never touched' {
