@@ -16,10 +16,14 @@
        the mod live. No restart is needed.
 
   Restore (-Restore <backup dir>): deletes each backed-up mod's Settings key and re-imports the .reg
-  files, which brings back the old settings and enabled state.
+  files, which brings back the old settings and enabled state. Given several folders, the first one
+  that has a mod wins. A mod that is no longer installed is skipped.
+
+  Check (-Check): writes nothing. Exit code 0 when apply would change nothing, 3 when it would, and 4
+  when a required mod is missing (their ids are written to the output). It needs no elevation.
 
   Windhawk keeps its store under HKLM (see RegistryKey in "C:\Program Files\Windhawk\windhawk.ini"),
-  so apply and restore must run from an elevated PowerShell.
+  so apply and restore must run from an elevated PowerShell. Reading it (-Check) does not.
 
 .PARAMETER SettingsDir
   Folder with the <mod-id>.json files. Default: windhawk\settings next to this script.
@@ -32,14 +36,18 @@
   Where the pre-change export goes. Default: %LOCALAPPDATA%\pine-island\windhawk-backup-<timestamp>.
 
 .PARAMETER Restore
-  A backup folder written by an earlier apply. Restores it instead of applying.
+  Backup folders written by earlier applies. Restores them instead of applying.
+
+.PARAMETER Check
+  Only report whether apply has anything to do.
 #>
 [CmdletBinding()]
 param(
   [string]$SettingsDir,
   [string]$ModsKey = 'HKLM:\SOFTWARE\Windhawk\Engine\Mods',
   [string]$BackupDir,
-  [string]$Restore
+  [string[]]$Restore,
+  [switch]$Check
 )
 
 $ErrorActionPreference = 'Stop'
@@ -97,10 +105,20 @@ function Set-ChangeTime([string]$modKey) {
 
 try {
   if ($Restore) {
-    $reg = @(Get-ChildItem -LiteralPath $Restore -Filter '*.reg' -ErrorAction Stop)
-    if ($reg.Count -eq 0) { throw "No .reg files in $Restore." }
-    foreach ($f in $reg) {
-      $name = [IO.Path]::GetFileNameWithoutExtension($f.Name)
+    $reg = [ordered]@{}
+    foreach ($dir in $Restore) {
+      foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter '*.reg' -ErrorAction Stop)) {
+        if (-not $reg.Contains($f.BaseName)) { $reg[$f.BaseName] = $f }
+      }
+    }
+    if ($reg.Count -eq 0) { throw "No .reg files in $($Restore -join ', ')." }
+    foreach ($name in @($reg.Keys)) {
+      $f = $reg[$name]
+      # Importing it would make Windhawk list a mod that is not there.
+      if (-not (Test-Path -LiteralPath (Join-Path $ModsKey $name))) {
+        Write-Host "${name}: no longer installed; skipped."
+        continue
+      }
       $sk = Join-Path (Join-Path $ModsKey $name) 'Settings'
       if (Test-Path -LiteralPath $sk) { Remove-Item -LiteralPath $sk -Recurse -Force }
       Invoke-Reg @('import', $f.FullName)
@@ -112,6 +130,19 @@ try {
 
   $files = @(Get-ChildItem -LiteralPath $SettingsDir -Filter '*.json' | Sort-Object Name)
   if ($files.Count -eq 0) { throw "No settings files in $SettingsDir." }
+  if ($Check) {
+    $missing = @(); $differs = $false
+    foreach ($f in $files) {
+      $want = Get-Desired $f.FullName
+      $modKey = Join-Path $ModsKey $want.Mod
+      if (-not (Test-Path -LiteralPath $modKey)) {
+        if (-not ($want.Disabled -and $null -eq $want.Settings)) { $missing += $want.Mod }
+      } elseif (-not (Test-Matches $want (Get-Current $modKey))) { $differs = $true }
+    }
+    if ($missing.Count -gt 0) { $missing; exit 4 }
+    if ($differs) { exit 3 }
+    exit 0
+  }
   $plan = @(foreach ($f in $files) {
     $want = Get-Desired $f.FullName
     $modKey = Join-Path $ModsKey $want.Mod

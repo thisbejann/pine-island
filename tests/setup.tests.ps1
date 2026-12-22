@@ -1,5 +1,6 @@
 # Smoke and regression tests for setup.ps1: the real script, end to end, on throw-away folders.
-# Never the real yasbc (a stub, and a PATH without YASB), Run key, YASB config or Island folder.
+# Never the real yasbc (a stub, and a PATH without YASB), Run key, YASB config or Island folder, and
+# never the Prerequisites or Windhawk (prerequisites.tests.ps1 covers those with stubs).
 # Usage: powershell -NoProfile -File tests\setup.tests.ps1 [-IslandExe <release island.exe>]
 param([string]$IslandExe)
 $ErrorActionPreference = 'Stop'
@@ -38,7 +39,7 @@ function Stop-Yasb { Get-Process -Name $Fake -ErrorAction SilentlyContinue | Sto
 # A folder shaped like the Release zip, or (with -Checkout) like the repo.
 function New-Source([string]$dir, [switch]$Checkout) {
   New-Item -ItemType Directory -Path "$dir\bar", "$dir\windhawk" -Force | Out-Null
-  Copy-Item "$Repo\setup.ps1" $dir
+  Copy-Item "$Repo\setup.ps1", "$Repo\prerequisites.ps1" $dir
   Copy-Item "$Repo\bar\install.ps1", "$Repo\bar\config.yaml", "$Repo\bar\styles.css" "$dir\bar"
   Copy-Item "$Repo\windhawk\apply.ps1" "$dir\windhawk"
   if ($Checkout) {
@@ -64,7 +65,10 @@ function Run-Setup($c, [string]$extra = '-NonInteractive', [string]$stdin = '', 
   $psi.FileName = "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
   $yasbc = if ($extra -match '-Yasbc ') { '' } else { "-Yasbc `"$($c.Stub)`"" }
   $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$($c.Src)\setup.ps1`" -ConfigDir `"$($c.Cfg)`" " +
-    "-IslandDir `"$($c.Dir)`" -RunKey `"$($c.Key)`" $yasbc -YasbProcess $Fake -NoStart $extra"
+    "-IslandDir `"$($c.Dir)`" -RunKey `"$($c.Key)`" $yasbc -YasbProcess $Fake -NoStart " +
+    # The last three only matter if a switch is ever lost: they are stand-ins that do not exist.
+    "-SkipPrerequisites -SkipTaskbar -UninstallKey `"$TestHive\Uninstall`" -Winget pine-no-such-winget " +
+    "-Elevator pine-no-such-elevator -ModsKey `"$TestHive\Mods`" $extra"
   $psi.WorkingDirectory = $Root
   $psi.UseShellExecute = $false
   $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
@@ -100,6 +104,10 @@ function Ship-Update($c, [string]$marker) {
 }
 $Own = "# the user's own config`r`nwidgets: {}`r`n"
 function Seed-Own($c) { Write-File "$($c.Cfg)\config.yaml" $Own; Write-File "$($c.Cfg)\styles.css" '/* own css */' }
+
+New-Item -Path "$TestHive\Uninstall\yasb" -Force | Out-Null
+Set-ItemProperty -LiteralPath "$TestHive\Uninstall\yasb" -Name DisplayName -Value 'YASB Reborn'
+Set-ItemProperty -LiteralPath "$TestHive\Uninstall\yasb" -Name DisplayVersion -Value '2.0.9'
 
 $RealRun = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $RealBefore = Run-Value $RealRun
@@ -169,7 +177,7 @@ Test 'release: an edited file is backed up first, and -Uninstall restores what w
   $b = Backups $c
   Ok ($b.Count -eq 3 -and (Read "$($b[2].FullName)\config.yaml") -match 'tweak before uninstall') 'the last edit was backed up, none deleted'
   Ok ($r.Calls -eq 'reload') "YASB reloaded (got: $($r.Calls))"
-  Ok ($r.Out -match 'winget uninstall AmN.yasb' -and $r.Out -match 'winget uninstall RamenSoftware.Windhawk' -and $r.Out -match 'apply.ps1" -Restore') 'prints the remaining commands'
+  Ok ($r.Out -match 'winget uninstall AmN.yasb' -and $r.Out -match 'winget uninstall RamenSoftware.Windhawk') 'prints the remaining commands'
   $r = Run-Setup $c '-Uninstall'
   Ok ($r.Code -eq 0 -and (Read "$($c.Cfg)\config.yaml") -eq $Own -and (Backups $c).Count -eq 3) 'a second -Uninstall leaves the restored config alone'
 }
