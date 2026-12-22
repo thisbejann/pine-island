@@ -207,6 +207,33 @@ try {
     Ok ($r.Code -eq 0 -and -not (Test-Path (Join-Path $Root 'enable-bk'))) 'with every mod skipped it succeeds and backs up nothing'
   }
 
+  Test '-Check reports without writing: missing mods, changes pending, applied' {
+    Seed-Hive -withHelper $false
+    $snap = Snapshot 'windows-11-taskbar-styler'
+    $r = Run-Apply @('-SettingsDir', $SettingsDir, '-Check')
+    Ok ($r.Code -eq 4 -and $r.Out.Trim() -eq 'taskbar-background-helper') "4, naming only the required mod ($($r.Code): $($r.Out.Trim()))"
+    Seed-Hive
+    $r = Run-Apply @('-SettingsDir', $SettingsDir, '-Check')
+    Ok ($r.Code -eq 3 -and (Snapshot 'windows-11-taskbar-styler') -ceq $snap) '3 when apply would change something, nothing written'
+    $null = Run-Apply @('-SettingsDir', $SettingsDir, '-BackupDir', (Join-Path $Root 'check'))
+    $r = Run-Apply @('-SettingsDir', $SettingsDir, '-Check')
+    Ok ($r.Code -eq 0) '0 once applied'
+  }
+
+  Test 'restore from several backups: the first that has a mod wins; an uninstalled mod is not brought back' {
+    Seed-Hive
+    $first = Join-Path $Root 'multi1'; $later = Join-Path $Root 'multi2'
+    $null = Run-Apply @('-SettingsDir', $SettingsDir, '-BackupDir', $first)
+    Set-ItemProperty -LiteralPath (Join-Path $Hive 'windows-11-taskbar-styler\Settings') -Name theme -Value 'tweak'
+    $null = Run-Apply @('-SettingsDir', $SettingsDir, '-BackupDir', $later)
+    Remove-Item -LiteralPath (Join-Path $Hive 'taskbar-clock-customization') -Recurse -Force
+    $ErrorActionPreference = 'Continue'
+    $out = & $Apply -ModsKey $Hive -Restore $first, $later 6>&1 | Out-String
+    $ErrorActionPreference = 'Stop'
+    Ok ((Get-Value 'windows-11-taskbar-styler' 'controlStyles[30].target' 'Settings') -eq 'Stale.Entry') 'the styler comes from the first backup'
+    Ok ((Snapshot 'taskbar-clock-customization') -eq 'absent' -and $out -match 'no longer installed') 'the removed mod stays removed'
+  }
+
   Test 'restore brings the old settings back' {
     Seed-Hive
     $mods = 'windows-11-taskbar-styler', 'taskbar-background-helper', 'taskbar-clock-customization'
