@@ -11,6 +11,12 @@
   the Windhawk settings already match. Only when something needs admin rights does it start one elevated
   child (prerequisites.ps1, one UAC prompt). Everything per-user runs here.
 
+  The setup.ps1 published on its own with a Release has no files next to it. It downloads that Release's
+  zip to a temp folder, runs the setup.ps1 in it with the same arguments, and deletes the folder:
+    irm https://github.com/thisbejann/pine-island/releases/latest/download/setup.ps1 | iex
+  Arguments need the other form:
+    & ([scriptblock]::Create((irm https://github.com/thisbejann/pine-island/releases/latest/download/setup.ps1))) -Uninstall
+
 .PARAMETER Uninstall
   Remove the Island app, put back the YASB config and Windhawk settings you had before, and print how to
   remove the Prerequisites.
@@ -55,7 +61,9 @@
   A script that starts the child instead of Start-Process -Verb RunAs. It gets -Arguments (the
   powershell.exe command line) and returns the process.
 #>
-[CmdletBinding()]
+# Not positional: a stray value (a "True" from -Uninstall:$true, a calling script's own arguments) must
+# fail, not become -ConfigDir.
+[CmdletBinding(PositionalBinding = $false)]
 param(
   [switch]$Uninstall,
   [switch]$NonInteractive,
@@ -76,6 +84,74 @@ param(
   [string]$FontFamily = 'JetBrainsMono NF',
   [string]$Windhawk
 )
+
+# One argument of a command line. Windows paths hold no double quote, but a trailing backslash would
+# escape the closing one.
+function ConvertTo-Argument([string]$Value) { '"' + ($Value -replace '(\\+)$', '$1$1') + '"' }
+
+# tools\package.ps1 fills this in, only in the setup.ps1 published on its own.
+$ReleaseVersion = ''
+
+# Downloads the Release and runs its setup.ps1. This can run inside the user's own session (iex), so it
+# reports failure by throwing: an exit would close their window.
+function Invoke-Release([Collections.IDictionary]$Arguments) {
+  $ErrorActionPreference = 'Stop'
+  # Windows PowerShell's progress bar slows a download down many times.
+  $ProgressPreference = 'SilentlyContinue'
+  $page = 'https://github.com/thisbejann/pine-island/releases'
+  if (-not $ReleaseVersion) {
+    throw "The files that belong next to setup.ps1 are missing. Extract the whole Release zip, or run: irm $page/latest/download/setup.ps1 | iex"
+  }
+  if ($Arguments['LinkType'] -in 'Symlink', 'HardLink') {
+    throw '-LinkType can only be Copy here: links would point into a temp folder that is deleted.'
+  }
+  # Tests serve a Release from this PC.
+  $base = if ($env:PINE_ISLAND_RELEASES) { $env:PINE_ISLAND_RELEASES } else { "$page/download" }
+  $url = "$base/v$ReleaseVersion/pine-island-v$ReleaseVersion.zip"
+  $temp = Join-Path ([IO.Path]::GetTempPath()) ('pine-island-setup-' + [Guid]::NewGuid().ToString('N'))
+  try {
+    New-Item -ItemType Directory -Path $temp | Out-Null
+    Write-Host "Downloading Pine Island $ReleaseVersion..."
+    try { Invoke-WebRequest -Uri $url -OutFile "$temp\release.zip" -UseBasicParsing }
+    catch { throw "Could not download $url - $($_.Exception.Message) Nothing was changed. Check your connection and that $page has v$ReleaseVersion, then try again." }
+    try {
+      Add-Type -AssemblyName System.IO.Compression.FileSystem
+      [IO.Compression.ZipFile]::ExtractToDirectory("$temp\release.zip", "$temp\files")
+    } catch { throw "Could not extract the download from $url - $($_.Exception.Message) Nothing was changed. Try again." }
+    Get-ChildItem -LiteralPath "$temp\files" -Recurse -File | Unblock-File
+
+    $line = '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (ConvertTo-Argument "$temp\files\setup.ps1")
+    foreach ($k in $Arguments.Keys) {
+      if ($Arguments[$k] -isnot [switch]) { $line += "-$k", (ConvertTo-Argument $Arguments[$k]) }
+      elseif ($Arguments[$k]) { $line += "-$k" }
+    }
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $start.Arguments = $line -join ' '
+    $start.UseShellExecute = $false
+    # The user's folder, for relative arguments. What Setup starts inherits it, so never the temp folder.
+    $start.WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath
+    # PowerShell 7's module path breaks Windows PowerShell, which sets its own when there is none.
+    $start.EnvironmentVariables.Remove('PSModulePath')
+    $process = [Diagnostics.Process]::Start($start)
+    # Not a plain "& powershell.exe": with redirected output that also waits for YASB and the Island app.
+    $process.WaitForExit()
+    $global:LASTEXITCODE = $process.ExitCode
+  } finally {
+    # A virus scanner can hold a new file for a moment.
+    for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $temp); $i++) {
+      if ($i) { Start-Sleep -Milliseconds 250 }
+      Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $temp) { Write-Warning "Could not delete $temp. You can delete it yourself." }
+  }
+  if ($process.ExitCode -ne 0) { throw "Setup failed (exit code $($process.ExitCode)). The reason is printed above." }
+}
+
+if (-not $PSScriptRoot -or -not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'bar\install.ps1') -PathType Leaf)) {
+  Invoke-Release $PSBoundParameters
+  return
+}
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
@@ -122,10 +198,6 @@ $skipped = New-Object System.Collections.Generic.List[string]
 $machine = @{ Winget = $Winget; ModsKey = $ModsKey; FontFamily = $FontFamily; Yasbc = $Yasbc }
 if ($UninstallKey) { $machine.UninstallKey = $UninstallKey }
 if ($Windhawk) { $machine.Windhawk = $Windhawk }
-
-# One argument of a command line. Windows paths hold no double quote, but a trailing backslash would
-# escape the closing one.
-function ConvertTo-Argument([string]$Value) { '"' + ($Value -replace '(\\+)$', '$1$1') + '"' }
 
 # Runs prerequisites.ps1 in the one elevated child and returns what it reported, or $null when it did
 # not start (UAC declined). The result file is data: it is only parsed as JSON and printed.

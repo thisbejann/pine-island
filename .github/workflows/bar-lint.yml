@@ -1,6 +1,8 @@
 name: Bar lint and tests
 
 on:
+  # The Release workflow runs this too.
+  workflow_call:
   push:
     branches: [main]
     paths: ["bar/**", ".stylelintrc.json", ".yamllint.yaml", ".github/workflows/bar-lint.yml"]

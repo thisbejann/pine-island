@@ -1,0 +1,46 @@
+name: Release
+
+# Pushing a vX.Y.Z tag publishes pine-island-vX.Y.Z.zip and the one-liner's setup.ps1.
+# X.Y.Z is the version in crates/island/Cargo.toml.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    name: Tag matches the version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: tools/package.ps1 -Tag $env:GITHUB_REF_NAME
+  checks:
+    needs: tag
+    uses: ./.github/workflows/ci.yml
+  bar:
+    needs: tag
+    uses: ./.github/workflows/bar-lint.yml
+  windhawk:
+    needs: tag
+    uses: ./.github/workflows/windhawk.yml
+  # Builds the two files, tests them, and hands them over as the "release" artifact.
+  setup:
+    needs: tag
+    uses: ./.github/workflows/setup.yml
+  publish:
+    needs: [checks, bar, windhawk, setup]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist
+      - run: gh release create "$GITHUB_REF_NAME" dist/pine-island-*.zip dist/setup.ps1 --verify-tag --title "Pine Island $GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
