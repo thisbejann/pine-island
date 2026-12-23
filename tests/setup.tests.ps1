@@ -1,8 +1,9 @@
 # Smoke and regression tests for setup.ps1: the real script, end to end, on throw-away folders.
 # Never the real yasbc (a stub, and a PATH without YASB), Run key, YASB config or Island folder, and
 # never the Prerequisites or Windhawk (prerequisites.tests.ps1 covers those with stubs).
-# Usage: powershell -NoProfile -File tests\setup.tests.ps1 [-IslandExe <release island.exe>]
-param([string]$IslandExe)
+# Usage: powershell -NoProfile -File tests\setup.tests.ps1 [-ReleaseZip <pine-island-vX.Y.Z.zip>]
+# With -ReleaseZip the "release" tests run what is in that zip; without it, a folder made from the repo.
+param([string]$ReleaseZip)
 $ErrorActionPreference = 'Stop'
 $Repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $Id = [Guid]::NewGuid().ToString('N').Substring(0, 8)
@@ -11,7 +12,11 @@ New-Item -ItemType Directory -Path $Root | Out-Null
 $TestHive = "HKCU:\Software\PineIslandSetupTests-$Id"
 # Stands in for a running yasb.exe.
 $Fake = "pinefakeyasb$Id"
-if ($IslandExe) { $IslandExe = [IO.Path]::GetFullPath($IslandExe) }
+$Version = '1.2.3'
+if ($ReleaseZip) {
+  Expand-Archive -LiteralPath ([IO.Path]::GetFullPath($ReleaseZip)) -DestinationPath "$Root\release"
+  $Version = [regex]::Match($ReleaseZip, '-v(\d+\.\d+\.\d+)\.zip$').Groups[1].Value
+}
 $FakeKey = 'SETUPTESTKEY-fedcba9876543210'
 
 $script:fail = 0; $script:pass = 0
@@ -38,6 +43,11 @@ function Stop-Yasb { Get-Process -Name $Fake -ErrorAction SilentlyContinue | Sto
 
 # A folder shaped like the Release zip, or (with -Checkout) like the repo.
 function New-Source([string]$dir, [switch]$Checkout) {
+  if ($ReleaseZip -and -not $Checkout) {
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    Copy-Item "$Root\release\*" $dir -Recurse
+    return
+  }
   New-Item -ItemType Directory -Path "$dir\bar", "$dir\windhawk" -Force | Out-Null
   Copy-Item "$Repo\setup.ps1", "$Repo\prerequisites.ps1" $dir
   Copy-Item "$Repo\bar\install.ps1", "$Repo\bar\config.yaml", "$Repo\bar\styles.css" "$dir\bar"
@@ -46,8 +56,8 @@ function New-Source([string]$dir, [switch]$Checkout) {
     Write-File "$dir\Cargo.toml" "[workspace]`r`n"
     Write-File "$dir\crates\island\Cargo.toml" "[package]`r`nversion = `"9.8.7`"`r`n"
   } else {
-    Write-File "$dir\VERSION" "1.2.3`r`n"
-    if ($IslandExe) { Copy-Item $IslandExe "$dir\island.exe" } else { Write-File "$dir\island.exe" 'fake island' }
+    Write-File "$dir\VERSION" "$Version`r`n"
+    Write-File "$dir\island.exe" 'fake island'
   }
 }
 function New-Case([string]$name, [switch]$Checkout) {
@@ -123,7 +133,7 @@ Test 'release: fresh install copies the files and uses the shipped exe, without 
   Ok (Same-File "$($c.Dir)\island.exe" "$($c.Src)\island.exe") 'the shipped exe is installed'
   Ok ((Run-Value $c.Key) -eq "`"$($c.Dir)\island.exe`"") 'Run entry points at it'
   $s = State $c
-  Ok ($s.version -eq '1.2.3' -and $s.files.'config.yaml' -eq (Get-FileHash "$($c.Cfg)\config.yaml").Hash) 'installed.json has the version and hashes'
+  Ok ($s.version -eq $Version -and $s.files.'config.yaml' -eq (Get-FileHash "$($c.Cfg)\config.yaml").Hash) 'installed.json has the version and hashes'
   Ok ($null -eq $s.previousBackup -and (Backups $c).Count -eq 0) 'nothing to back up'
   Ok ($r.Calls -eq 'enable-autostart start') "yasbc: enable-autostart, start (got: $($r.Calls))"
   Ok ($null -eq (Get-Item -LiteralPath "$($c.Src)\bar\styles.css" -Stream Zone.Identifier -ErrorAction SilentlyContinue)) 'files are unblocked'
@@ -226,7 +236,7 @@ Test 'release: a damaged installed.json never breaks a re-run; differing files a
     Write-File "$($c.Dir)\installed.json" $bad
     Ship-Update $c 'v2'
     $r = Run-Setup $c
-    Ok ($r.Code -eq 0 -and (Backups $c).Count -eq 1 -and (State $c).version -eq '1.2.3') "'$bad': exits 0, backs up, rewrites it $(if ($r.Code) { $r.Out })"
+    Ok ($r.Code -eq 0 -and (Backups $c).Count -eq 1 -and (State $c).version -eq $Version) "'$bad': exits 0, backs up, rewrites it $(if ($r.Code) { $r.Out })"
   }
 }
 
